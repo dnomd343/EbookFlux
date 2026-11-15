@@ -37,10 +37,11 @@ def _validate(book: Book) -> None:
     """Reject blank text, invalid XML characters, and empty books or chapters."""
     for field, value in (('name', book.name), ('unique_id', book.unique_id), ('language', book.language)):
         _validate_text(value, field)
+    if book.publisher is not None:
+        _validate_text(book.publisher, 'publisher')
     for field, values in (
         ('authors', book.authors),
         ('producers', book.producers),
-        ('publishers', book.publishers),
         ('links', book.links),
         ('blurb', book.blurb),
     ):
@@ -169,8 +170,8 @@ def _write_archive(book: Book, archive: ZipFile, *, indent: bool, cover_page: bo
         _element(metadata, f'{{{DC}}}creator', author, **{f'{{{OPF}}}role': 'aut'})
     for producer in book.producers:
         _element(metadata, f'{{{DC}}}contributor', producer, **{f'{{{OPF}}}role': 'bkp'})
-    for publisher in book.publishers:
-        _element(metadata, f'{{{DC}}}publisher', publisher)
+    if book.publisher is not None:
+        _element(metadata, f'{{{DC}}}publisher', book.publisher)
     for link in book.links:
         _element(metadata, f'{{{DC}}}relation', link)
     if book.blurb:

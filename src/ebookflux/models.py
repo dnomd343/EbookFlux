@@ -23,7 +23,7 @@ class Book:
 
     authors: list[str] = field(default_factory=list)
     producers: list[str] = field(default_factory=list)
-    publishers: list[str] = field(default_factory=list)
+    publisher: str | None = None
     links: list[str] = field(default_factory=list)
     blurb: list[str] = field(default_factory=list)
     cover: Path | None = None
