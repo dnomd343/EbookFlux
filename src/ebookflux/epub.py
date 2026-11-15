@@ -150,7 +150,7 @@ def _write_cover_image(archive: ZipFile, path: Path) -> tuple[str, str, int, int
     return name, media_type, width, height
 
 
-def _write_archive(book: Book, archive: ZipFile, *, indent: bool) -> None:
+def _write_archive(book: Book, archive: ZipFile, *, indent: bool, cover_page: bool) -> None:
     _validate(book)
     labels = Labels.for_language(book.language)
     package = ET.Element(
@@ -232,10 +232,11 @@ p {{
         name, media_type, width, height = _write_cover_image(archive, book.cover)
         _element(manifest, 'item', id='cover', href=name, **{'media-type': media_type})
         _element(metadata, 'meta', name='cover', content='cover')
-        _write_entry(archive, 'cover.xhtml', _cover_page(labels.cover, book.language, name, width, height))
-        _element(manifest, 'item', id='cover-page', href='cover.xhtml', **{'media-type': 'application/xhtml+xml'})
-        _element(spine, 'itemref', idref='cover-page', linear='no')
-        _element(guide, 'reference', type='cover', title=labels.cover, href='cover.xhtml')
+        if cover_page:
+            _write_entry(archive, 'cover.xhtml', _cover_page(labels.cover, book.language, name, width, height))
+            _element(manifest, 'item', id='cover-page', href='cover.xhtml', **{'media-type': 'application/xhtml+xml'})
+            _element(spine, 'itemref', idref='cover-page', linear='no')
+            _element(guide, 'reference', type='cover', title=labels.cover, href='cover.xhtml')
 
     ncx = ET.Element('ncx', {'xmlns': NCX, 'version': '2005-1', f'{{{XML}}}lang': book.language})
     head = _element(ncx, 'head')
@@ -274,15 +275,15 @@ p {{
     _write_entry(archive, 'content.opf', _xml(package))
 
 
-def render_epub(book: Book, *, indent: bool = False) -> bytes:
+def render_epub(book: Book, *, indent: bool = False, cover_page: bool = True) -> bytes:
     """Return EPUB 2 bytes; indent=True sets a 2em first-line paragraph indent."""
     output = BytesIO()
     with ZipFile(output, 'w', compression=ZIP_DEFLATED) as archive:
-        _write_archive(book, archive, indent=indent)
+        _write_archive(book, archive, indent=indent, cover_page=cover_page)
     return output.getvalue()
 
 
-def write_epub(book: Book, path: str | Path, *, indent: bool = False) -> Path:
+def write_epub(book: Book, path: str | Path, *, indent: bool = False, cover_page: bool = True) -> Path:
     """Write an EPUB atomically and return its path; the parent directory must exist."""
     destination = Path(path)
     temporary: Path | None = None
@@ -292,7 +293,7 @@ def write_epub(book: Book, path: str | Path, *, indent: bool = False) -> Path:
         ) as file:
             temporary = Path(file.name)
             with ZipFile(file, 'w', compression=ZIP_DEFLATED) as archive:
-                _write_archive(book, archive, indent=indent)
+                _write_archive(book, archive, indent=indent, cover_page=cover_page)
         temporary.replace(destination)
     finally:
         if temporary is not None:
