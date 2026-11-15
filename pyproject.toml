@@ -1,12 +1,18 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "ebookflux"
+name = "EbookFlux"
 version = "0.1.0"
-description = "Simple paragraph-based ebook models and exporters"
 requires-python = ">=3.12"
+description = "Simple paragraph-based ebook models and exporters"
+
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Dnomd343", email = "dnomd343@gmail.com" }]
+
 dependencies = []
 
 [dependency-groups]
