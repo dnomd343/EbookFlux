@@ -1,5 +1,7 @@
 """EPUB 2 serialization using the standard library."""
 
+import re
+from enum import StrEnum
 from importlib.metadata import version
 from io import BytesIO
 from pathlib import Path
@@ -12,6 +14,16 @@ from ._images import image_info
 from ._labels import Labels
 from .models import Book
 
+
+class HeadingStyle(StrEnum):
+    """Chapter heading presentation."""
+
+    DEFAULT = 'default'
+    CENTER = 'center'
+    FADE_LINE = 'fade-line'
+    DIAMOND_LINE = 'diamond-line'
+
+
 XHTML = 'http://www.w3.org/1999/xhtml'
 OPF = 'http://www.idpf.org/2007/opf'
 DC = 'http://purl.org/dc/elements/1.1/'
@@ -23,8 +35,8 @@ ET.register_namespace('dc', DC)
 ET.register_namespace('opf', OPF)
 
 
-def _validate_text(value: str, field: str) -> None:
-    if not value.strip():
+def _validate_text(value: str, field: str, *, allow_blank: bool = False) -> None:
+    if not allow_blank and not value.strip():
         raise ValueError(f'{field} must not be blank')
     if any(
         not (c in '\t\n\r' or '\u0020' <= c <= '\ud7ff' or '\ue000' <= c <= '\ufffd' or ord(c) >= 0x10000)
@@ -33,8 +45,8 @@ def _validate_text(value: str, field: str) -> None:
         raise ValueError(f'{field} contains characters invalid in XML')
 
 
-def _validate(book: Book) -> None:
-    """Reject blank text, invalid XML characters, and empty books or chapters."""
+def _validate(book: Book, heading_style: HeadingStyle) -> None:
+    """Check required content, title arity, and XML characters."""
     for field, value in (('name', book.name), ('unique_id', book.unique_id), ('language', book.language)):
         _validate_text(value, field)
     if book.publisher is not None:
@@ -49,9 +61,13 @@ def _validate(book: Book) -> None:
             _validate_text(value, f'{field}[{index}]')
     if not book.chapters:
         raise ValueError('A book needs at least one chapter')
+    title_length = 1 if heading_style in (HeadingStyle.DEFAULT, HeadingStyle.CENTER) else 2
     for index, chapter in enumerate(book.chapters):
         field = f'chapters[{index}]'
-        _validate_text(chapter.title, f'{field}.title')
+        if not isinstance(chapter.title, tuple) or len(chapter.title) != title_length:
+            raise ValueError(f'{field}.title must be a tuple of {title_length} strings for {heading_style.value}')
+        for line, value in enumerate(chapter.title):
+            _validate_text(value, f'{field}.title[{line}]', allow_blank=title_length == 2)
         if not chapter.paragraphs:
             raise ValueError(f'{field} needs at least one paragraph')
         for paragraph_index, paragraph in enumerate(chapter.paragraphs):
@@ -81,17 +97,35 @@ def _xml(root: ET.Element) -> bytes:
         element[-1].tail = '\n' + '  ' * level
 
     format_tree(root)
-    return ET.tostring(root, encoding='utf-8', xml_declaration=True)
+    data = ET.tostring(root, encoding='utf-8', xml_declaration=True)
+    # HTML parsers require explicit closing tags for empty spans.
+    return re.sub(rb'<span(\s[^<>]*?)? />', rb'<span\1></span>', data)
 
 
-def _page(title: str, heading: str, paragraphs: list[str], language: str) -> bytes:
+def _page(
+    title: tuple[str, ...],
+    heading: str,
+    paragraphs: list[str],
+    language: str,
+    *,
+    heading_style: HeadingStyle,
+) -> bytes:
     root = ET.Element('html', {'xmlns': XHTML, f'{{{XML}}}lang': language})
     head = _element(root, 'head')
     _element(head, 'meta', **{'http-equiv': 'Content-Type', 'content': 'text/html; charset=utf-8'})
-    _element(head, 'title', title)
+    _element(head, 'title', ' '.join(title))
     _element(head, 'link', rel='stylesheet', type='text/css', href='style.css')
     body = _element(root, 'body')
-    _element(body, heading, title)
+    element = _element(body, heading)
+    if heading == 'h2' and heading_style in (HeadingStyle.FADE_LINE, HeadingStyle.DIAMOND_LINE):
+        element.set('class', 'chapter-heading')
+        _element(element, 'span', title[0], **{'class': 'chapter-number'}).tail = ' '
+        rule = _element(element, 'span', **{'class': 'chapter-rule'})
+        if heading_style == HeadingStyle.DIAMOND_LINE:
+            _element(rule, 'span', **{'class': 'chapter-diamond'})
+        _element(element, 'span', title[1], **{'class': 'chapter-title'})
+    else:
+        element.text = title[0]
     for text in paragraphs:
         lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
         paragraph = _element(body, 'p', lines[0])
@@ -151,8 +185,100 @@ def _write_cover_image(archive: ZipFile, path: Path) -> tuple[str, str, int, int
     return name, media_type, width, height
 
 
-def _write_archive(book: Book, archive: ZipFile, *, indent: bool, cover_page: bool) -> None:
-    _validate(book)
+def _heading_css(heading_style: HeadingStyle) -> str:
+    if heading_style == HeadingStyle.DEFAULT:
+        return """h2 {
+  text-align: left;
+}
+"""
+    if heading_style == HeadingStyle.CENTER:
+        return ''
+    css = """h2 .chapter-number, h2 .chapter-title {
+  display: block;
+}
+h2.chapter-heading {
+  font-size: 1.25em;
+  font-weight: normal;
+  line-height: 1.2;
+  margin: 1.2em 0 1.5em;
+  page-break-inside: avoid;
+}
+.chapter-number {
+  font-size: 0.82em;
+  font-weight: normal;
+  letter-spacing: 0.12em;
+  padding-left: 0.12em;
+  opacity: 0.65;
+}
+.chapter-rule {
+  display: block;
+  width: 6.5em;
+  max-width: 60%;
+  height: 1px;
+  margin: 0.5em auto 0.55em;
+  opacity: 0.5;
+}
+.chapter-title {
+  font-size: 1.2em;
+  font-weight: bold;
+  line-height: 1.25;
+  letter-spacing: 0.05em;
+  padding-left: 0.05em;
+}
+"""
+    if heading_style == HeadingStyle.FADE_LINE:
+        return (
+            css
+            + """.chapter-rule {
+  background: currentColor;
+  background: linear-gradient(to right, transparent, currentColor 50%, transparent);
+}
+"""
+        )
+    return (
+        css
+        + """.chapter-rule {
+  position: relative;
+  height: 0.4em;
+}
+.chapter-rule:before, .chapter-rule:after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 40%;
+  border-top: 1px solid;
+}
+.chapter-rule:before {
+  left: 0;
+}
+.chapter-rule:after {
+  right: 0;
+}
+.chapter-diamond {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 0.30em;
+  height: 0.30em;
+  margin: -0.15em 0 0 -0.15em;
+  border: 1px solid;
+  box-sizing: border-box;
+  transform: rotate(45deg);
+}
+"""
+    )
+
+
+def _write_archive(
+    book: Book,
+    archive: ZipFile,
+    *,
+    indent: bool,
+    cover_page: bool,
+    heading_style: HeadingStyle,
+) -> None:
+    heading_style = HeadingStyle(heading_style)
+    _validate(book, heading_style)
     labels = Labels.for_language(book.language)
     package = ET.Element(
         'package',
@@ -225,7 +351,8 @@ p {{
   margin: 0 0 0.5em;
   padding: 0;
 }}
-""",
+"""
+        + _heading_css(heading_style),
     )
     _element(manifest, 'item', id='style', href='style.css', **{'media-type': 'text/css'})
 
@@ -253,14 +380,14 @@ p {{
     navigation = _element(ncx, 'navMap')
 
     width = len(str(len(book.chapters)))
-    pages = [('title-page', book.name, book.blurb, 'h1')]
+    pages: list[tuple[str, tuple[str, ...], list[str], str]] = [('title-page', (book.name,), book.blurb, 'h1')]
     pages.extend(
         (f'chapter-{index:0{width}d}', chapter.title, chapter.paragraphs, 'h2')
         for index, chapter in enumerate(book.chapters, 1)
     )
     for order, (page_id, title, paragraphs, heading) in enumerate(pages, 1):
         name = 'titlepage.xhtml' if page_id == 'title-page' else f'{page_id}.xhtml'
-        _write_entry(archive, name, _page(title, heading, paragraphs, book.language))
+        _write_entry(archive, name, _page(title, heading, paragraphs, book.language, heading_style=heading_style))
         _element(manifest, 'item', id=page_id, href=name, **{'media-type': 'application/xhtml+xml'})
         _element(spine, 'itemref', idref=page_id)
         if page_id == 'title-page':
@@ -269,22 +396,35 @@ p {{
             if order == 2:
                 _element(guide, 'reference', type='text', title=labels.text, href=name)
             point = _element(navigation, 'navPoint', id=page_id, playOrder=str(order - 1))
-            _element(_element(point, 'navLabel'), 'text', title)
+            _element(_element(point, 'navLabel'), 'text', ' '.join(title))
             _element(point, 'content', src=name)
 
     _write_entry(archive, 'toc.ncx', _xml(ncx))
     _write_entry(archive, 'content.opf', _xml(package))
 
 
-def render_epub(book: Book, *, indent: bool = False, cover_page: bool = True) -> bytes:
+def render_epub(
+    book: Book,
+    *,
+    indent: bool = False,
+    cover_page: bool = True,
+    heading_style: HeadingStyle = HeadingStyle.DEFAULT,
+) -> bytes:
     """Return EPUB 2 bytes; indent=True sets a 2em first-line paragraph indent."""
     output = BytesIO()
     with ZipFile(output, 'w', compression=ZIP_DEFLATED) as archive:
-        _write_archive(book, archive, indent=indent, cover_page=cover_page)
+        _write_archive(book, archive, indent=indent, cover_page=cover_page, heading_style=heading_style)
     return output.getvalue()
 
 
-def write_epub(book: Book, path: str | Path, *, indent: bool = False, cover_page: bool = True) -> Path:
+def write_epub(
+    book: Book,
+    path: str | Path,
+    *,
+    indent: bool = False,
+    cover_page: bool = True,
+    heading_style: HeadingStyle = HeadingStyle.DEFAULT,
+) -> Path:
     """Write an EPUB atomically and return its path; the parent directory must exist."""
     destination = Path(path)
     temporary: Path | None = None
@@ -294,7 +434,7 @@ def write_epub(book: Book, path: str | Path, *, indent: bool = False, cover_page
         ) as file:
             temporary = Path(file.name)
             with ZipFile(file, 'w', compression=ZIP_DEFLATED) as archive:
-                _write_archive(book, archive, indent=indent, cover_page=cover_page)
+                _write_archive(book, archive, indent=indent, cover_page=cover_page, heading_style=heading_style)
         temporary.replace(destination)
     finally:
         if temporary is not None:

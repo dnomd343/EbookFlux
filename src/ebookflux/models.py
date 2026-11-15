@@ -6,9 +6,9 @@ from pathlib import Path
 
 @dataclass(slots=True, kw_only=True)
 class Chapter:
-    """A titled chapter with ordered plain-text paragraphs."""
+    """Plain-text paragraphs with an ordered tuple of title lines."""
 
-    title: str
+    title: tuple[str, ...]
     paragraphs: list[str]
 
 
