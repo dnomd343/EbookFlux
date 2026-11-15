@@ -6,7 +6,7 @@ from pathlib import Path
 from shutil import copyfileobj
 from tempfile import NamedTemporaryFile
 from xml.etree import ElementTree as ET
-from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from ._images import image_info
 from ._labels import Labels
@@ -134,11 +134,18 @@ def _cover_page(title: str, language: str, name: str, width: int, height: int) -
     return _xml(cover)
 
 
+def _write_entry(archive: ZipFile, name: str, data: str | bytes, *, compress_type: int = ZIP_DEFLATED) -> None:
+    # ZipInfo defaults to a fixed timestamp, keeping identical builds reproducible.
+    entry = ZipInfo(name)
+    entry.compress_type = compress_type
+    archive.writestr(entry, data)
+
+
 def _write_cover_image(archive: ZipFile, path: Path) -> tuple[str, str, int, int]:
     with path.open('rb') as source:
         name, media_type, width, height = image_info(source)
         source.seek(0)
-        with archive.open(f'content/{name}', 'w') as destination:
+        with archive.open(name, 'w') as destination:
             copyfileobj(source, destination)
     return name, media_type, width, height
 
@@ -169,22 +176,23 @@ def _write_archive(book: Book, archive: ZipFile, *, indent: bool) -> None:
     if book.blurb:
         _element(metadata, f'{{{DC}}}description', '\n'.join(book.blurb))
     manifest = _element(package, 'manifest')
-    _element(manifest, 'item', id='ncx', href='content/toc.ncx', **{'media-type': 'application/x-dtbncx+xml'})
+    _element(manifest, 'item', id='ncx', href='toc.ncx', **{'media-type': 'application/x-dtbncx+xml'})
     spine = _element(package, 'spine', toc='ncx')
     guide = _element(package, 'guide')
 
-    archive.writestr('mimetype', 'application/epub+zip', compress_type=ZIP_STORED)
+    _write_entry(archive, 'mimetype', 'application/epub+zip', compress_type=ZIP_STORED)
     container = ET.Element('container', {'xmlns': CONTAINER, 'version': '1.0'})
     _element(
         _element(container, 'rootfiles'),
         'rootfile',
         **{'full-path': 'content.opf', 'media-type': 'application/oebps-package+xml'},
     )
-    archive.writestr('META-INF/container.xml', _xml(container))
+    _write_entry(archive, 'META-INF/container.xml', _xml(container))
 
     text_indent = '2em' if indent else '0'
-    archive.writestr(
-        'content/style.css',
+    _write_entry(
+        archive,
+        'style.css',
         f"""\
 @page {{
   margin-top: 5pt;
@@ -218,18 +226,16 @@ p {{
 }}
 """,
     )
-    _element(manifest, 'item', id='style', href='content/style.css', **{'media-type': 'text/css'})
+    _element(manifest, 'item', id='style', href='style.css', **{'media-type': 'text/css'})
 
     if book.cover is not None:
         name, media_type, width, height = _write_cover_image(archive, book.cover)
-        _element(manifest, 'item', id='cover-image', href=f'content/{name}', **{'media-type': media_type})
-        _element(metadata, 'meta', name='cover', content='cover-image')
-        archive.writestr('content/cover.xhtml', _cover_page(labels.cover, book.language, name, width, height))
-        _element(
-            manifest, 'item', id='cover-page', href='content/cover.xhtml', **{'media-type': 'application/xhtml+xml'}
-        )
+        _element(manifest, 'item', id='cover', href=name, **{'media-type': media_type})
+        _element(metadata, 'meta', name='cover', content='cover')
+        _write_entry(archive, 'cover.xhtml', _cover_page(labels.cover, book.language, name, width, height))
+        _element(manifest, 'item', id='cover-page', href='cover.xhtml', **{'media-type': 'application/xhtml+xml'})
         _element(spine, 'itemref', idref='cover-page', linear='no')
-        _element(guide, 'reference', type='cover', title=labels.cover, href='content/cover.xhtml')
+        _element(guide, 'reference', type='cover', title=labels.cover, href='cover.xhtml')
 
     ncx = ET.Element('ncx', {'xmlns': NCX, 'version': '2005-1', f'{{{XML}}}lang': book.language})
     head = _element(ncx, 'head')
@@ -245,27 +251,27 @@ p {{
     navigation = _element(ncx, 'navMap')
 
     width = len(str(len(book.chapters)))
-    pages = [('intro-page', book.name, book.blurb, 'h1')]
+    pages = [('title-page', book.name, book.blurb, 'h1')]
     pages.extend(
         (f'chapter-{index:0{width}d}', chapter.title, chapter.paragraphs, 'h2')
         for index, chapter in enumerate(book.chapters, 1)
     )
     for order, (page_id, title, paragraphs, heading) in enumerate(pages, 1):
-        name = 'intro.xhtml' if page_id == 'intro-page' else f'{page_id}.xhtml'
-        archive.writestr(f'content/{name}', _page(title, heading, paragraphs, book.language))
-        _element(manifest, 'item', id=page_id, href=f'content/{name}', **{'media-type': 'application/xhtml+xml'})
+        name = 'titlepage.xhtml' if page_id == 'title-page' else f'{page_id}.xhtml'
+        _write_entry(archive, name, _page(title, heading, paragraphs, book.language))
+        _element(manifest, 'item', id=page_id, href=name, **{'media-type': 'application/xhtml+xml'})
         _element(spine, 'itemref', idref=page_id)
-        if page_id == 'intro-page':
-            _element(guide, 'reference', type='title-page', title=labels.title_page, href=f'content/{name}')
+        if page_id == 'title-page':
+            _element(guide, 'reference', type='title-page', title=labels.title_page, href=name)
         else:
             if order == 2:
-                _element(guide, 'reference', type='text', title=labels.text, href=f'content/{name}')
+                _element(guide, 'reference', type='text', title=labels.text, href=name)
             point = _element(navigation, 'navPoint', id=page_id, playOrder=str(order - 1))
             _element(_element(point, 'navLabel'), 'text', title)
             _element(point, 'content', src=name)
 
-    archive.writestr('content/toc.ncx', _xml(ncx))
-    archive.writestr('content.opf', _xml(package))
+    _write_entry(archive, 'toc.ncx', _xml(ncx))
+    _write_entry(archive, 'content.opf', _xml(package))
 
 
 def render_epub(book: Book, *, indent: bool = False) -> bytes:
