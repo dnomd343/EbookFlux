@@ -1,12 +1,13 @@
-"""Independent EPUB 3 serialization using the standard library."""
+"""Independent EPUB 3 serialization using lxml."""
 
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import NamedTemporaryFile
-from xml.etree import ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
+
+from lxml import etree as ET
 
 from ._images import image_info
 from ._labels import Labels
@@ -17,6 +18,9 @@ EPUB = 'http://www.idpf.org/2007/ops'
 OPF = 'http://www.idpf.org/2007/opf'
 DC = 'http://purl.org/dc/elements/1.1/'
 CONTAINER = 'urn:oasis:names:tc:opendocument:xmlns:container'
+SVG = 'http://www.w3.org/2000/svg'
+XLINK = 'http://www.w3.org/1999/xlink'
+XML = 'http://www.w3.org/XML/1998/namespace'
 
 
 def _validate_text(value: str, field: str) -> None:
@@ -62,33 +66,26 @@ def _modified(value: datetime | None) -> str:
     return value.astimezone(UTC).isoformat(timespec='seconds').replace('+00:00', 'Z')
 
 
-def _element(parent: ET.Element, tag: str, text: str | None = None, **attributes: str) -> ET.Element:
+def _element(parent: ET._Element, tag: str, text: str | None = None, **attributes: str) -> ET._Element:
+    namespace = ET.QName(parent).namespace
+    if namespace and not tag.startswith('{'):
+        tag = f'{{{namespace}}}{tag}'
     element = ET.SubElement(parent, tag, attributes)
     element.text = text
     return element
 
 
-def _xml(root: ET.Element) -> bytes:
-    def format_tree(element: ET.Element, level: int = 0) -> None:
-        # Preserve literal text and br tails inside paragraphs.
-        if not len(element) or element.tag == 'p':
-            return
-        element.text = '\n' + '  ' * (level + 1)
-        for child in element:
-            format_tree(child, level + 1)
-            child.tail = '\n' + '  ' * (level + 1)
-        element[-1].tail = '\n' + '  ' * level
-
-    format_tree(root)
-    declaration, document = ET.tostring(root, encoding='utf-8', xml_declaration=True).split(b'\n', 1)
-    declaration = declaration.replace(b"'", b'"')
-    if root.tag == 'html':
-        document = b'<!DOCTYPE html>\n' + document
-    return declaration + b'\n' + document
+def _xml(root: ET._Element) -> bytes:
+    doctype = '<!DOCTYPE html>' if root.tag == f'{{{XHTML}}}html' else None
+    data = ET.tostring(root, encoding='utf-8', xml_declaration=True, pretty_print=True, doctype=doctype)
+    declaration, document = data.split(b'\n', 1)
+    return declaration.replace(b"'", b'"') + b'\n' + document
 
 
-def _document(title: str, language: str, *, style: str | None = None) -> tuple[ET.Element, ET.Element]:
-    root = ET.Element('html', {'xmlns': XHTML, 'xmlns:epub': EPUB, 'xml:lang': language, 'lang': language})
+def _document(title: str, language: str, *, style: str | None = None) -> tuple[ET._Element, ET._Element]:
+    root = ET.Element(
+        f'{{{XHTML}}}html', {f'{{{XML}}}lang': language, 'lang': language}, nsmap={None: XHTML, 'epub': EPUB}
+    )
     head = _element(root, 'head')
     _element(head, 'meta', **{'http-equiv': 'Content-Type', 'content': 'text/html; charset=utf-8'})
     _element(head, 'title', title)
@@ -101,7 +98,7 @@ def _document(title: str, language: str, *, style: str | None = None) -> tuple[E
 
 def _page(title: str, paragraphs: list[str], language: str, *, title_page: bool) -> bytes:
     root, body = _document(title, language)
-    body.set('epub:type', 'frontmatter titlepage' if title_page else 'bodymatter chapter')
+    body.set(f'{{{EPUB}}}type', 'frontmatter titlepage' if title_page else 'bodymatter chapter')
     _element(body, 'h1' if title_page else 'h2', title)
     for text in paragraphs:
         lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
@@ -121,30 +118,31 @@ def _cover_page(title: str, language: str, name: str, width: int, height: int) -
       svg { display: block; }
     """,
     )
-    body.set('epub:type', 'cover')
-    svg = _element(
+    body.set(f'{{{EPUB}}}type', 'cover')
+    svg = ET.SubElement(
         body,
-        'svg',
-        xmlns='http://www.w3.org/2000/svg',
-        **{'xmlns:xlink': 'http://www.w3.org/1999/xlink'},
-        width='100%',
-        height='100%',
-        viewBox=f'0 0 {width} {height}',
-        role='img',
-        **{'aria-labelledby': 'cover-title'},
+        f'{{{SVG}}}svg',
+        {
+            'width': '100%',
+            'height': '100%',
+            'viewBox': f'0 0 {width} {height}',
+            'role': 'img',
+            'aria-labelledby': 'cover-title',
+        },
+        nsmap={None: SVG, 'xlink': XLINK},
     )
     _element(svg, 'title', title, id='cover-title')
-    _element(svg, 'image', width=str(width), height=str(height), **{'xlink:href': name})
+    _element(svg, 'image', width=str(width), height=str(height), **{f'{{{XLINK}}}href': name})
     return _xml(root)
 
 
 def _navigation(book: Book, labels: Labels, width: int, *, cover_page: bool) -> bytes:
     root, body = _document(labels.toc, book.language)
-    toc = _element(body, 'nav', **{'epub:type': 'toc', 'role': 'doc-toc'})
+    toc = _element(body, 'nav', **{f'{{{EPUB}}}type': 'toc', 'role': 'doc-toc'})
     entries = _element(toc, 'ol')
     for index, chapter in enumerate(book.chapters, 1):
         _element(_element(entries, 'li'), 'a', chapter.title[0], href=f'chapter-{index:0{width}d}.xhtml')
-    landmarks = _element(body, 'nav', **{'epub:type': 'landmarks'}, hidden='hidden')
+    landmarks = _element(body, 'nav', **{f'{{{EPUB}}}type': 'landmarks'}, hidden='hidden')
     entries = _element(landmarks, 'ol')
     targets = [
         ('titlepage', labels.title_page, 'titlepage.xhtml'),
@@ -153,7 +151,7 @@ def _navigation(book: Book, labels: Labels, width: int, *, cover_page: bool) -> 
     if book.cover is not None and cover_page:
         targets.insert(0, ('cover', labels.cover, 'cover.xhtml'))
     for kind, title, href in targets:
-        _element(_element(entries, 'li'), 'a', title, href=href, **{'epub:type': kind})
+        _element(_element(entries, 'li'), 'a', title, href=href, **{f'{{{EPUB}}}type': kind})
     return _xml(root)
 
 
@@ -211,26 +209,26 @@ def _write_archive(
     timestamp = _modified(modified)
     labels = Labels.for_language(book.language)
     width = len(str(len(book.chapters)))
-    package = ET.Element('package', {'xmlns': OPF, 'version': '3.0', 'unique-identifier': 'book-id'})
-    metadata = _element(package, 'metadata', **{'xmlns:dc': DC})
-    _element(metadata, 'dc:identifier', book.unique_id, id='book-id')
-    _element(metadata, 'dc:title', book.name)
-    _element(metadata, 'dc:language', book.language)
+    package = ET.Element(f'{{{OPF}}}package', {'version': '3.0', 'unique-identifier': 'book-id'}, nsmap={None: OPF})
+    metadata = ET.SubElement(package, f'{{{OPF}}}metadata', nsmap={'dc': DC})
+    _element(metadata, f'{{{DC}}}identifier', book.unique_id, id='book-id')
+    _element(metadata, f'{{{DC}}}title', book.name)
+    _element(metadata, f'{{{DC}}}language', book.language)
     _element(metadata, 'meta', timestamp, property='dcterms:modified', scheme='dcterms:W3CDTF')
     for tag, prefix, role, names in (
-        ('dc:creator', 'author', 'aut', book.authors),
-        ('dc:contributor', 'producer', 'bkp', book.producers),
+        (f'{{{DC}}}creator', 'author', 'aut', book.authors),
+        (f'{{{DC}}}contributor', 'producer', 'bkp', book.producers),
     ):
         for index, name in enumerate(names, 1):
             identifier = prefix if len(names) == 1 else f'{prefix}-{index}'
             _element(metadata, tag, name, id=identifier)
             _element(metadata, 'meta', role, refines=f'#{identifier}', property='role', scheme='marc:relators')
     if book.publisher is not None:
-        _element(metadata, 'dc:publisher', book.publisher)
+        _element(metadata, f'{{{DC}}}publisher', book.publisher)
     for link in book.links:
-        _element(metadata, 'dc:relation', link)
+        _element(metadata, f'{{{DC}}}relation', link)
     if book.blurb:
-        _element(metadata, 'dc:description', '\n'.join(book.blurb))
+        _element(metadata, f'{{{DC}}}description', '\n'.join(book.blurb))
     manifest = _element(package, 'manifest')
     _element(manifest, 'item', id='nav', href='nav.xhtml', **{'media-type': 'application/xhtml+xml'}, properties='nav')
     _element(manifest, 'item', id='style', href='style.css', **{'media-type': 'text/css'})
@@ -245,7 +243,7 @@ def _write_archive(
             reference.set('linear', 'no')
 
     _write_entry(archive, 'mimetype', 'application/epub+zip', compress_type=ZIP_STORED)
-    container = ET.Element('container', {'xmlns': CONTAINER, 'version': '1.0'})
+    container = ET.Element(f'{{{CONTAINER}}}container', version='1.0', nsmap={None: CONTAINER})
     _element(
         _element(container, 'rootfiles'),
         'rootfile',

@@ -1,14 +1,14 @@
-"""EPUB 2 serialization using the standard library."""
+"""EPUB 2 serialization using lxml."""
 
-import re
 from enum import StrEnum
 from importlib.metadata import version
 from io import BytesIO
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import NamedTemporaryFile
-from xml.etree import ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
+
+from lxml import etree as ET
 
 from ._images import image_info
 from ._labels import Labels
@@ -29,10 +29,9 @@ OPF = 'http://www.idpf.org/2007/opf'
 DC = 'http://purl.org/dc/elements/1.1/'
 NCX = 'http://www.daisy.org/z3986/2005/ncx/'
 CONTAINER = 'urn:oasis:names:tc:opendocument:xmlns:container'
+SVG = 'http://www.w3.org/2000/svg'
+XLINK = 'http://www.w3.org/1999/xlink'
 XML = 'http://www.w3.org/XML/1998/namespace'
-
-ET.register_namespace('dc', DC)
-ET.register_namespace('opf', OPF)
 
 
 def _validate_text(value: str, field: str, *, allow_blank: bool = False) -> None:
@@ -75,37 +74,27 @@ def _validate(book: Book, heading_style: HeadingStyle) -> None:
 
 
 def _element(
-    parent: ET.Element,
+    parent: ET._Element,
     tag: str,
     text: str | None = None,
     **attributes: str,
-) -> ET.Element:
+) -> ET._Element:
+    namespace = ET.QName(parent).namespace
+    if namespace and not tag.startswith('{'):
+        tag = f'{{{namespace}}}{tag}'
     element = ET.SubElement(parent, tag, attributes)
-    element.text = text
+    # An empty text node keeps decorative spans explicitly closed.
+    element.text = '' if tag == f'{{{XHTML}}}span' and text is None else text
     return element
 
 
-def _xml(root: ET.Element) -> bytes:
-    # Preserve mixed content: indentation around br would alter paragraph text.
-    def format_tree(element: ET.Element, level: int = 0) -> None:
-        if not len(element) or element.tag in {'p', 'h1', 'h2', 'title', 'text'}:
-            return
-        element.text = '\n' + '  ' * (level + 1)
-        for child in element:
-            format_tree(child, level + 1)
-            child.tail = '\n' + '  ' * (level + 1)
-        element[-1].tail = '\n' + '  ' * level
-
-    format_tree(root)
-    declaration, document = ET.tostring(root, encoding='utf-8', xml_declaration=True).split(b'\n', 1)
-    declaration = declaration.replace(b"'", b'"')
-    # The XHTML 1.1 DTD does not allow the cover's inline SVG.
-    if root.tag == 'html' and root.find('.//svg') is None:
-        doctype = b'<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">'
-        document = doctype + b'\n' + document
-    data = declaration + b'\n' + document
-    # HTML parsers require explicit closing tags for empty spans.
-    return re.sub(rb'<span(\s[^<>]*?)? />', rb'<span\1></span>', data)
+def _xml(root: ET._Element) -> bytes:
+    doctype = None
+    if root.tag == f'{{{XHTML}}}html' and root.find(f'.//{{{SVG}}}svg') is None:
+        doctype = '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">'
+    data = ET.tostring(root, encoding='utf-8', xml_declaration=True, pretty_print=True, doctype=doctype)
+    declaration, document = data.split(b'\n', 1)
+    return declaration.replace(b"'", b'"') + b'\n' + document
 
 
 def _page(
@@ -116,7 +105,7 @@ def _page(
     *,
     heading_style: HeadingStyle,
 ) -> bytes:
-    root = ET.Element('html', {'xmlns': XHTML, f'{{{XML}}}lang': language})
+    root = ET.Element(f'{{{XHTML}}}html', {f'{{{XML}}}lang': language}, nsmap={None: XHTML})
     head = _element(root, 'head')
     _element(head, 'meta', **{'http-equiv': 'Content-Type', 'content': 'text/html; charset=utf-8'})
     _element(head, 'title', ' '.join(title))
@@ -141,7 +130,7 @@ def _page(
 
 
 def _cover_page(title: str, language: str, name: str, width: int, height: int) -> bytes:
-    cover = ET.Element('html', {'xmlns': XHTML, f'{{{XML}}}lang': language})
+    cover = ET.Element(f'{{{XHTML}}}html', {f'{{{XML}}}lang': language}, nsmap={None: XHTML})
     cover_head = _element(cover, 'head')
     _element(cover_head, 'meta', **{'http-equiv': 'Content-Type', 'content': 'text/html; charset=utf-8'})
     _element(cover_head, 'title', title)
@@ -155,11 +144,10 @@ def _cover_page(title: str, language: str, name: str, width: int, height: int) -
     """,
         type='text/css',
     )
-    svg = _element(
+    svg = ET.SubElement(
         _element(cover, 'body'),
-        'svg',
-        xmlns='http://www.w3.org/2000/svg',
-        **{'xmlns:xlink': 'http://www.w3.org/1999/xlink'},
+        f'{{{SVG}}}svg',
+        nsmap={None: SVG, 'xlink': XLINK},
         version='1.1',
         width='100%',
         height='100%',
@@ -170,7 +158,7 @@ def _cover_page(title: str, language: str, name: str, width: int, height: int) -
         'image',
         width=str(width),
         height=str(height),
-        **{'xlink:href': name},
+        **{f'{{{XLINK}}}href': name},
     )
     return _xml(cover)
 
@@ -287,12 +275,12 @@ def _write_archive(
     _validate(book, heading_style)
     labels = Labels.for_language(book.language)
     package = ET.Element(
-        'package',
+        f'{{{OPF}}}package',
         {
-            'xmlns': OPF,
             'version': '2.0',
             'unique-identifier': 'book-id',
         },
+        nsmap={None: OPF, 'dc': DC, 'opf': OPF},
     )
     metadata = _element(package, 'metadata')
     _element(metadata, f'{{{DC}}}identifier', book.unique_id, id='book-id')
@@ -314,7 +302,7 @@ def _write_archive(
     guide = _element(package, 'guide')
 
     _write_entry(archive, 'mimetype', 'application/epub+zip', compress_type=ZIP_STORED)
-    container = ET.Element('container', {'xmlns': CONTAINER, 'version': '1.0'})
+    container = ET.Element(f'{{{CONTAINER}}}container', version='1.0', nsmap={None: CONTAINER})
     _element(
         _element(container, 'rootfiles'),
         'rootfile',
@@ -372,7 +360,7 @@ p {{
             _element(spine, 'itemref', idref='cover-page', linear='no')
             _element(guide, 'reference', type='cover', title=labels.cover, href='cover.xhtml')
 
-    ncx = ET.Element('ncx', {'xmlns': NCX, 'version': '2005-1', f'{{{XML}}}lang': book.language})
+    ncx = ET.Element(f'{{{NCX}}}ncx', {'version': '2005-1', f'{{{XML}}}lang': book.language}, nsmap={None: NCX})
     head = _element(ncx, 'head')
     for name, content in (
         ('dtb:uid', book.unique_id),
