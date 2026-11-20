@@ -97,7 +97,13 @@ def _xml(root: ET.Element) -> bytes:
         element[-1].tail = '\n' + '  ' * level
 
     format_tree(root)
-    data = ET.tostring(root, encoding='utf-8', xml_declaration=True)
+    declaration, document = ET.tostring(root, encoding='utf-8', xml_declaration=True).split(b'\n', 1)
+    declaration = declaration.replace(b"'", b'"')
+    # The XHTML 1.1 DTD does not allow the cover's inline SVG.
+    if root.tag == 'html' and root.find('.//svg') is None:
+        doctype = b'<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">'
+        document = doctype + b'\n' + document
+    data = declaration + b'\n' + document
     # HTML parsers require explicit closing tags for empty spans.
     return re.sub(rb'<span(\s[^<>]*?)? />', rb'<span\1></span>', data)
 

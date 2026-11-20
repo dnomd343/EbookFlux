@@ -80,7 +80,11 @@ def _xml(root: ET.Element) -> bytes:
         element[-1].tail = '\n' + '  ' * level
 
     format_tree(root)
-    return ET.tostring(root, encoding='utf-8', xml_declaration=True)
+    declaration, document = ET.tostring(root, encoding='utf-8', xml_declaration=True).split(b'\n', 1)
+    declaration = declaration.replace(b"'", b'"')
+    if root.tag == 'html':
+        document = b'<!DOCTYPE html>\n' + document
+    return declaration + b'\n' + document
 
 
 def _document(title: str, language: str, *, style: str | None = None) -> tuple[ET.Element, ET.Element]:
