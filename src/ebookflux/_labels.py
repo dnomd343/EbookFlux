@@ -3,8 +3,18 @@
 from dataclasses import dataclass
 
 _TRANSLATIONS = {
-    'en-us': ('Cover', 'Title page', 'Body text', 'Author: ', 'Producer: ', 'Publisher: ', ', '),
-    'zh-cn': ('封面', '扉页', '正文', '作者：', '制作：', '发行：', '、'),
+    'en-us': (
+        'Cover',
+        'Title page',
+        'Body text',
+        'Author: ',
+        'Producer: ',
+        'Publisher: ',
+        ', ',
+        'Contents',
+        'Landmarks',
+    ),
+    'zh-cn': ('封面', '扉页', '正文', '作者：', '制作：', '发行：', '、', '目录', '阅读导航'),
 }
 
 
@@ -19,6 +29,8 @@ class Labels:
     producer: str
     publisher: str
     name_separator: str
+    toc: str
+    landmarks: str
 
     @classmethod
     def for_language(cls, language: str = 'en-US') -> 'Labels':
