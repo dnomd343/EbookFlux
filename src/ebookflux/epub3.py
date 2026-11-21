@@ -4,17 +4,17 @@ from datetime import UTC, datetime
 
 from lxml import etree as ET
 
-from ._epub import read_cover, stylesheet, validate_metadata, validate_text
+from ._container import Compression, EpubContainer
+from ._epub import read_cover, validate_metadata, validate_text
 from ._labels import Labels
 from ._output import ByteWriter
-from ._zip import ZipWriter
+from ._styles import COVER_CSS, stylesheet
 from .models import Book
 
 XHTML = 'http://www.w3.org/1999/xhtml'
 EPUB = 'http://www.idpf.org/2007/ops'
 OPF = 'http://www.idpf.org/2007/opf'
 DC = 'http://purl.org/dc/elements/1.1/'
-CONTAINER = 'urn:oasis:names:tc:opendocument:xmlns:container'
 SVG = 'http://www.w3.org/2000/svg'
 XLINK = 'http://www.w3.org/1999/xlink'
 XML = 'http://www.w3.org/XML/1998/namespace'
@@ -83,15 +83,7 @@ def _page(title: str, paragraphs: list[str], language: str, *, title_page: bool)
 
 
 def _cover_page(title: str, language: str, name: str, width: int, height: int) -> bytes:
-    root, body = _document(
-        title,
-        language,
-        style="""
-      @page { margin: 0; padding: 0; }
-      html, body { margin: 0; padding: 0; height: 100%; }
-      svg { display: block; }
-    """,
-    )
+    root, body = _document(title, language, style=COVER_CSS)
     body.set(f'{{{EPUB}}}type', 'cover')
     svg = ET.SubElement(
         body,
@@ -131,7 +123,7 @@ def _navigation(book: Book, labels: Labels, width: int, *, cover_page: bool) -> 
 
 def _write_archive(
     book: Book,
-    archive: ZipWriter,
+    archive: EpubContainer,
     *,
     indent: bool,
     cover_page: bool,
@@ -174,14 +166,6 @@ def _write_archive(
         if cover:
             reference.set('linear', 'no')
 
-    archive.write('mimetype', b'application/epub+zip', compress=False)
-    container = ET.Element(f'{{{CONTAINER}}}container', version='1.0', nsmap={None: CONTAINER})
-    _element(
-        _element(container, 'rootfiles'),
-        'rootfile',
-        **{'full-path': 'content.opf', 'media-type': 'application/oebps-package+xml'},
-    )
-    archive.write('META-INF/container.xml', _xml(container))
     archive.write('style.css', stylesheet(indent).encode('utf-8'))
     if book.cover is not None:
         name, media_type, image_width, image_height, data = read_cover(book.cover)
@@ -203,7 +187,7 @@ def _write_archive(
             _page(chapter.title[0], chapter.paragraphs, book.language, title_page=False),
         )
     archive.write('nav.xhtml', _navigation(book, labels, width, cover_page=cover_page))
-    archive.write('content.opf', _xml(package))
+    archive.write_xml('content.opf', package)
 
 
 def write_epub3(
@@ -215,6 +199,6 @@ def write_epub3(
     modified: datetime | None = None,
 ) -> None:
     """Build EPUB3 in memory and write it without closing or flushing output."""
-    archive = ZipWriter(output)
+    archive = EpubContainer(output, compression=Compression.STANDARD)
     _write_archive(book, archive, indent=indent, cover_page=cover_page, modified=modified)
     archive.finish()

@@ -33,42 +33,6 @@ def validate_metadata(book: Book) -> None:
         raise ValueError('A book needs at least one chapter')
 
 
-def stylesheet(indent: bool) -> str:
-    text_indent = '2em' if indent else '0'
-    return f"""\
-@page {{
-  margin-top: 5pt;
-  margin-bottom: 5pt;
-}}
-body {{
-  font-size: 1em;
-  margin: 0 5pt;
-  padding: 0;
-}}
-h1, h2 {{
-  font-weight: bold;
-  line-height: 1.2;
-  text-align: center;
-  text-indent: 0;
-  page-break-after: avoid;
-}}
-h1 {{
-  font-size: 2em;
-  margin: 1em 0;
-}}
-h2 {{
-  font-size: 1.5em;
-  margin: 0.8em 0;
-}}
-p {{
-  line-height: 1.5;
-  text-indent: {text_indent};
-  margin: 0 0 0.5em;
-  padding: 0;
-}}
-"""
-
-
 def read_cover(path: Path) -> tuple[str, str, int, int, bytes]:
     """Read and identify a cover once, independently of the archive backend."""
     with path.open('rb') as source:

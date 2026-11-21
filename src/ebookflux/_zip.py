@@ -14,7 +14,10 @@ class ZipWriter:
     is an implementation detail, allowing a future backend to emit incrementally.
     """
 
-    def __init__(self, output: ByteWriter) -> None:
+    def __init__(self, output: ByteWriter, *, compression: int = 6) -> None:
+        if type(compression) is not int or not 0 <= compression <= 9:
+            raise ValueError('ZIP compression must be an integer from 0 to 9')
+        self._compression = compression
         self._output = output
         self._entries: dict[str, tuple[bytes, bool]] = {}
         self._state = 'open'
@@ -48,7 +51,7 @@ class ZipWriter:
                     for name, (data, compress) in self._entries.items():
                         entry = ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
                         entry.compress_type = ZIP_DEFLATED if compress else ZIP_STORED
-                        archive.writestr(entry, data)
+                        archive.writestr(entry, data, compresslevel=self._compression if compress else None)
                 write_all(self._output, buffer.getvalue())
         finally:
             self._entries.clear()

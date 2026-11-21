@@ -5,10 +5,11 @@ from importlib.metadata import version
 
 from lxml import etree as ET
 
-from ._epub import read_cover, stylesheet, validate_metadata, validate_text
+from ._container import Compression, EpubContainer
+from ._epub import read_cover, validate_metadata, validate_text
 from ._labels import Labels
 from ._output import ByteWriter
-from ._zip import ZipWriter
+from ._styles import COVER_CSS, DECORATED_HEADING_CSS, DIAMOND_LINE_CSS, FADE_LINE_CSS, LEFT_HEADING_CSS, stylesheet
 from .models import Book
 
 
@@ -25,7 +26,6 @@ XHTML = 'http://www.w3.org/1999/xhtml'
 OPF = 'http://www.idpf.org/2007/opf'
 DC = 'http://purl.org/dc/elements/1.1/'
 NCX = 'http://www.daisy.org/z3986/2005/ncx/'
-CONTAINER = 'urn:oasis:names:tc:opendocument:xmlns:container'
 SVG = 'http://www.w3.org/2000/svg'
 XLINK = 'http://www.w3.org/1999/xlink'
 XML = 'http://www.w3.org/XML/1998/namespace'
@@ -71,6 +71,18 @@ def _xml(root: ET._Element) -> bytes:
     return declaration.replace(b"'", b'"') + b'\n' + document
 
 
+def _document(title: str, language: str, *, style: str | None = None) -> tuple[ET._Element, ET._Element]:
+    root = ET.Element(f'{{{XHTML}}}html', {f'{{{XML}}}lang': language}, nsmap={None: XHTML})
+    head = _element(root, 'head')
+    _element(head, 'meta', **{'http-equiv': 'Content-Type', 'content': 'text/html; charset=utf-8'})
+    _element(head, 'title', title)
+    if style is None:
+        _element(head, 'link', rel='stylesheet', type='text/css', href='style.css')
+    else:
+        _element(head, 'style', style, type='text/css')
+    return root, _element(root, 'body')
+
+
 def _page(
     title: tuple[str, ...],
     heading: str,
@@ -79,12 +91,7 @@ def _page(
     *,
     heading_style: HeadingStyle,
 ) -> bytes:
-    root = ET.Element(f'{{{XHTML}}}html', {f'{{{XML}}}lang': language}, nsmap={None: XHTML})
-    head = _element(root, 'head')
-    _element(head, 'meta', **{'http-equiv': 'Content-Type', 'content': 'text/html; charset=utf-8'})
-    _element(head, 'title', ' '.join(title))
-    _element(head, 'link', rel='stylesheet', type='text/css', href='style.css')
-    body = _element(root, 'body')
+    root, body = _document(' '.join(title), language)
     element = _element(body, heading)
     if heading == 'h2' and heading_style in (HeadingStyle.FADE_LINE, HeadingStyle.DIAMOND_LINE):
         element.set('class', 'chapter-heading')
@@ -104,22 +111,9 @@ def _page(
 
 
 def _cover_page(title: str, language: str, name: str, width: int, height: int) -> bytes:
-    cover = ET.Element(f'{{{XHTML}}}html', {f'{{{XML}}}lang': language}, nsmap={None: XHTML})
-    cover_head = _element(cover, 'head')
-    _element(cover_head, 'meta', **{'http-equiv': 'Content-Type', 'content': 'text/html; charset=utf-8'})
-    _element(cover_head, 'title', title)
-    _element(
-        cover_head,
-        'style',
-        """
-      @page { margin: 0; padding: 0; }
-      html, body { margin: 0; padding: 0; height: 100%; }
-      svg { display: block; }
-    """,
-        type='text/css',
-    )
+    root, body = _document(title, language, style=COVER_CSS)
     svg = ET.SubElement(
-        _element(cover, 'body'),
+        body,
         f'{{{SVG}}}svg',
         nsmap={None: SVG, 'xlink': XLINK},
         version='1.1',
@@ -134,96 +128,21 @@ def _cover_page(title: str, language: str, name: str, width: int, height: int) -
         height=str(height),
         **{f'{{{XLINK}}}href': name},
     )
-    return _xml(cover)
+    return _xml(root)
 
 
 def _heading_css(heading_style: HeadingStyle) -> str:
     if heading_style == HeadingStyle.DEFAULT:
-        return """h2 {
-  text-align: left;
-}
-"""
+        return LEFT_HEADING_CSS
     if heading_style == HeadingStyle.CENTER:
         return ''
-    css = """h2 .chapter-number, h2 .chapter-title {
-  display: block;
-}
-h2.chapter-heading {
-  font-size: 1.25em;
-  font-weight: normal;
-  line-height: 1.2;
-  margin: 1.2em 0 1.5em;
-  page-break-inside: avoid;
-}
-.chapter-number {
-  font-size: 0.82em;
-  font-weight: normal;
-  letter-spacing: 0.12em;
-  padding-left: 0.12em;
-  opacity: 0.65;
-}
-.chapter-rule {
-  display: block;
-  width: 6.5em;
-  max-width: 60%;
-  height: 1px;
-  margin: 0.5em auto 0.55em;
-  opacity: 0.5;
-}
-.chapter-title {
-  font-size: 1.2em;
-  font-weight: bold;
-  line-height: 1.25;
-  letter-spacing: 0.05em;
-  padding-left: 0.05em;
-}
-"""
-    if heading_style == HeadingStyle.FADE_LINE:
-        return (
-            css
-            + """.chapter-rule {
-  background: currentColor;
-  background: linear-gradient(to right, transparent, currentColor 50%, transparent);
-}
-"""
-        )
-    return (
-        css
-        + """.chapter-rule {
-  position: relative;
-  height: 0.4em;
-}
-.chapter-rule:before, .chapter-rule:after {
-  content: "";
-  position: absolute;
-  top: 50%;
-  width: 40%;
-  border-top: 1px solid;
-}
-.chapter-rule:before {
-  left: 0;
-}
-.chapter-rule:after {
-  right: 0;
-}
-.chapter-diamond {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 0.30em;
-  height: 0.30em;
-  margin: -0.15em 0 0 -0.15em;
-  border: 1px solid;
-  box-sizing: border-box;
-  transform: rotate(45deg);
-}
-"""
-    )
+    decoration = FADE_LINE_CSS if heading_style == HeadingStyle.FADE_LINE else DIAMOND_LINE_CSS
+    return DECORATED_HEADING_CSS + decoration
 
 
 def _write_archive(
     book: Book,
-    archive: ZipWriter,
+    archive: EpubContainer,
     *,
     indent: bool,
     cover_page: bool,
@@ -259,16 +178,7 @@ def _write_archive(
     spine = _element(package, 'spine', toc='ncx')
     guide = _element(package, 'guide')
 
-    archive.write('mimetype', b'application/epub+zip', compress=False)
-    container = ET.Element(f'{{{CONTAINER}}}container', version='1.0', nsmap={None: CONTAINER})
-    _element(
-        _element(container, 'rootfiles'),
-        'rootfile',
-        **{'full-path': 'content.opf', 'media-type': 'application/oebps-package+xml'},
-    )
-    archive.write('META-INF/container.xml', _xml(container))
-
-    archive.write('style.css', (stylesheet(indent) + _heading_css(heading_style)).encode('utf-8'))
+    archive.write('style.css', stylesheet(indent, _heading_css(heading_style)).encode('utf-8'))
     _element(manifest, 'item', id='style', href='style.css', **{'media-type': 'text/css'})
 
     if book.cover is not None:
@@ -296,27 +206,26 @@ def _write_archive(
     navigation = _element(ncx, 'navMap')
 
     width = len(str(len(book.chapters)))
-    pages: list[tuple[str, tuple[str, ...], list[str], str]] = [('title-page', (book.name,), book.blurb, 'h1')]
-    pages.extend(
-        (f'chapter-{index:0{width}d}', chapter.title, chapter.paragraphs, 'h2')
-        for index, chapter in enumerate(book.chapters, 1)
-    )
-    for order, (page_id, title, paragraphs, heading) in enumerate(pages, 1):
-        name = 'titlepage.xhtml' if page_id == 'title-page' else f'{page_id}.xhtml'
+
+    def write_page(page_id: str, name: str, title: tuple[str, ...], paragraphs: list[str], heading: str) -> None:
         archive.write(name, _page(title, heading, paragraphs, book.language, heading_style=heading_style))
         _element(manifest, 'item', id=page_id, href=name, **{'media-type': 'application/xhtml+xml'})
         _element(spine, 'itemref', idref=page_id)
-        if page_id == 'title-page':
-            _element(guide, 'reference', type='title-page', title=labels.title_page, href=name)
-        else:
-            if order == 2:
-                _element(guide, 'reference', type='text', title=labels.text, href=name)
-            point = _element(navigation, 'navPoint', id=page_id, playOrder=str(order - 1))
-            _element(_element(point, 'navLabel'), 'text', ' '.join(title))
-            _element(point, 'content', src=name)
 
-    archive.write('toc.ncx', _xml(ncx))
-    archive.write('content.opf', _xml(package))
+    write_page('title-page', 'titlepage.xhtml', (book.name,), book.blurb, 'h1')
+    _element(guide, 'reference', type='title-page', title=labels.title_page, href='titlepage.xhtml')
+    for order, chapter in enumerate(book.chapters, 1):
+        page_id = f'chapter-{order:0{width}d}'
+        name = f'{page_id}.xhtml'
+        write_page(page_id, name, chapter.title, chapter.paragraphs, 'h2')
+        if order == 1:
+            _element(guide, 'reference', type='text', title=labels.text, href=name)
+        point = _element(navigation, 'navPoint', id=page_id, playOrder=str(order))
+        _element(_element(point, 'navLabel'), 'text', ' '.join(chapter.title))
+        _element(point, 'content', src=name)
+
+    archive.write_xml('toc.ncx', ncx)
+    archive.write_xml('content.opf', package)
 
 
 def write_epub(
@@ -328,6 +237,6 @@ def write_epub(
     heading_style: HeadingStyle = HeadingStyle.DEFAULT,
 ) -> None:
     """Build EPUB in memory and write it without closing or flushing output."""
-    archive = ZipWriter(output)
+    archive = EpubContainer(output, compression=Compression.STANDARD)
     _write_archive(book, archive, indent=indent, cover_page=cover_page, heading_style=heading_style)
     archive.finish()
