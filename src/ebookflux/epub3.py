@@ -190,12 +190,12 @@ def write_epub3(
     book: Book,
     output: ByteWriter,
     *,
+    compression: Compression = Compression.STANDARD,
     indent: bool = False,
     compact: bool = False,
     cover_page: bool = True,
     modified: datetime | None = None,
 ) -> None:
     """Write EPUB3 records incrementally without closing or flushing output."""
-    archive = EpubContainer(output, compression=Compression.STANDARD, compact=compact)
-    _write_archive(book, archive, indent=indent, compact=compact, cover_page=cover_page, modified=modified)
-    archive.finish()
+    with EpubContainer(output, compression=compression, compact=compact) as archive:
+        _write_archive(book, archive, indent=indent, compact=compact, cover_page=cover_page, modified=modified)

@@ -37,7 +37,15 @@ with open('book.txt', 'wb') as output:
 
 EPUB output is written incrementally to a binary stream requiring only `write(bytes) -> int`; seeking is not required. The stream is left open and is not flushed. An error can leave partial output. ZIP records contain no comments, extra fields, permissions, encryption, or data descriptors; ZIP64 is not supported.
 
-EPUB compression uses the bundled libdeflate in `deflate==0.9.0`, defaulting to level 6. Internal standard, high and extreme presets map to levels 6, 9 and 12. JPEG/PNG cover images are stored without ZIP compression.
+Pass `compression=Compression.HIGH` or `Compression.EXTREME` to either EPUB exporter (import `Compression` from `ebookflux`):
+
+| Preset | Compression |
+| --- | --- |
+| `STANDARD` (default) | libdeflate level 6 |
+| `HIGH` | Zopfli, 30 iterations |
+| `EXTREME` | Zopfli, smallest result from 10, 20, 30, 100, 1000 and 3000 iterations |
+
+Zopfli uses unlimited block splitting and 8 internal worker threads. A bounded queue preserves file order; only the calling thread writes output. JPEG/PNG covers are stored without ZIP compression.
 
 All exporters write to binary streams and return `None`. Open files with `wb`; the caller is responsible for closing them.
 

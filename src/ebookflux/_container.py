@@ -1,19 +1,12 @@
 """Internal EPUB 2/3 container with fixed OCF entries."""
 
-from enum import IntEnum
+from types import TracebackType
 
 from lxml import etree as ET
 
+from ._compression import Compression
 from ._output import ByteWriter
 from ._zip import ZipWriter
-
-
-class Compression(IntEnum):
-    """DEFLATE compression levels used by an EPUB container."""
-
-    STANDARD = 6
-    HIGH = 9
-    EXTREME = 12
 
 
 class EpubContainer:
@@ -47,3 +40,14 @@ class EpubContainer:
     def finish(self) -> None:
         """Complete the archive once; callers ensure publication completeness."""
         self._archive.finish()
+
+    def __enter__(self) -> 'EpubContainer':
+        return self
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
+    ) -> None:
+        if exc_type is None:
+            self.finish()
+        else:
+            self._archive.abort()
