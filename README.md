@@ -1,5 +1,37 @@
 # EbookFlux
 
-A Python library for organizing plain-text books and exporting them as EPUB and TXT.
+A Python library for organizing plain-text books and exporting them as EPUB 2, EPUB 3, and UTF-8 TXT.
+
+## Usage
+
+```python
+from ebookflux import Book, Chapter, write_epub, write_epub3, write_txt
+
+book = Book(
+    name='My Book',
+    unique_id='my-book',
+    language='en-US',
+    authors=['Alice'],
+    blurb=['A short introduction.'],
+    chapters=[
+        Chapter(title=('Chapter 1',), paragraphs=['First paragraph.', 'Second paragraph.']),
+    ],
+)
+
+with open('book.epub', 'wb') as output:
+    write_epub(book, output, indent=True)
+
+with open('book-3.epub', 'wb') as output:
+    write_epub3(book, output, indent=True)
+
+with open('book.txt', 'wb') as output:
+    write_txt(book, output, indent=True)
+```
+
+`Book` also accepts `producers`, `publisher`, `links`, and a JPEG `cover` as a `pathlib.Path`. Chapter titles are tuples of plain-text strings; paragraphs are plain text, with embedded line breaks preserved.
+
+All exporters write to binary streams and return `None`. Open files with `wb`; the caller is responsible for closing them.
+
+## License
 
 MIT ©2026 [@dnomd343](https://github.com/dnomd343)

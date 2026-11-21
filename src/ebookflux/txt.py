@@ -1,10 +1,9 @@
 """UTF-8 plain-text export."""
 
 from collections.abc import Iterator
-from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from ._labels import Labels
+from ._output import ByteWriter, write_all
 from .models import Book
 
 
@@ -34,44 +33,17 @@ def _chunks(book: Book, *, indent: bool, compact: bool, with_producers: bool, wi
     yield b'\n'
 
 
-def render_txt(
-    book: Book,
-    *,
-    indent: bool = False,
-    compact: bool = False,
-    with_producers: bool = True,
-    with_publisher: bool = True,
-) -> bytes:
-    """Return UTF-8 bytes; indent=True prefixes paragraphs with two full-width spaces."""
-    return b''.join(
-        _chunks(book, indent=indent, compact=compact, with_producers=with_producers, with_publisher=with_publisher)
-    )
-
-
 def write_txt(
     book: Book,
-    path: str | Path,
+    output: ByteWriter,
     *,
     indent: bool = False,
     compact: bool = False,
     with_producers: bool = True,
     with_publisher: bool = True,
-) -> Path:
-    """Write TXT atomically and return its path; the parent directory must exist."""
-    destination = Path(path)
-    temporary: Path | None = None
-    try:
-        with NamedTemporaryFile(
-            dir=destination.parent, prefix=f'.{destination.name}.', suffix='.tmp', delete=False
-        ) as file:
-            temporary = Path(file.name)
-            file.writelines(
-                _chunks(
-                    book, indent=indent, compact=compact, with_producers=with_producers, with_publisher=with_publisher
-                )
-            )
-        temporary.replace(destination)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-    return destination
+) -> None:
+    """Build UTF-8 bytes in memory and write without closing or flushing output."""
+    data = b''.join(
+        _chunks(book, indent=indent, compact=compact, with_producers=with_producers, with_publisher=with_publisher)
+    )
+    write_all(output, data)

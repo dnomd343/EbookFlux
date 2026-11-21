@@ -2,16 +2,13 @@
 
 from enum import StrEnum
 from importlib.metadata import version
-from io import BytesIO
-from pathlib import Path
-from shutil import copyfileobj
-from tempfile import NamedTemporaryFile
-from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from lxml import etree as ET
 
-from ._images import image_info
+from ._epub import read_cover, stylesheet, validate_metadata, validate_text
 from ._labels import Labels
+from ._output import ByteWriter
+from ._zip import ZipWriter
 from .models import Book
 
 
@@ -34,43 +31,20 @@ XLINK = 'http://www.w3.org/1999/xlink'
 XML = 'http://www.w3.org/XML/1998/namespace'
 
 
-def _validate_text(value: str, field: str, *, allow_blank: bool = False) -> None:
-    if not allow_blank and not value.strip():
-        raise ValueError(f'{field} must not be blank')
-    if any(
-        not (c in '\t\n\r' or '\u0020' <= c <= '\ud7ff' or '\ue000' <= c <= '\ufffd' or ord(c) >= 0x10000)
-        for c in value
-    ):
-        raise ValueError(f'{field} contains characters invalid in XML')
-
-
 def _validate(book: Book, heading_style: HeadingStyle) -> None:
     """Check required content, title arity, and XML characters."""
-    for field, value in (('name', book.name), ('unique_id', book.unique_id), ('language', book.language)):
-        _validate_text(value, field)
-    if book.publisher is not None:
-        _validate_text(book.publisher, 'publisher')
-    for field, values in (
-        ('authors', book.authors),
-        ('producers', book.producers),
-        ('links', book.links),
-        ('blurb', book.blurb),
-    ):
-        for index, value in enumerate(values):
-            _validate_text(value, f'{field}[{index}]')
-    if not book.chapters:
-        raise ValueError('A book needs at least one chapter')
+    validate_metadata(book)
     title_length = 1 if heading_style in (HeadingStyle.DEFAULT, HeadingStyle.CENTER) else 2
     for index, chapter in enumerate(book.chapters):
         field = f'chapters[{index}]'
         if not isinstance(chapter.title, tuple) or len(chapter.title) != title_length:
             raise ValueError(f'{field}.title must be a tuple of {title_length} strings for {heading_style.value}')
         for line, value in enumerate(chapter.title):
-            _validate_text(value, f'{field}.title[{line}]', allow_blank=title_length == 2)
+            validate_text(value, f'{field}.title[{line}]', allow_blank=title_length == 2)
         if not chapter.paragraphs:
             raise ValueError(f'{field} needs at least one paragraph')
         for paragraph_index, paragraph in enumerate(chapter.paragraphs):
-            _validate_text(paragraph, f'{field}.paragraphs[{paragraph_index}]')
+            validate_text(paragraph, f'{field}.paragraphs[{paragraph_index}]')
 
 
 def _element(
@@ -163,22 +137,6 @@ def _cover_page(title: str, language: str, name: str, width: int, height: int) -
     return _xml(cover)
 
 
-def _write_entry(archive: ZipFile, name: str, data: str | bytes, *, compress_type: int = ZIP_DEFLATED) -> None:
-    # ZipInfo defaults to a fixed timestamp, keeping identical builds reproducible.
-    entry = ZipInfo(name)
-    entry.compress_type = compress_type
-    archive.writestr(entry, data)
-
-
-def _write_cover_image(archive: ZipFile, path: Path) -> tuple[str, str, int, int]:
-    with path.open('rb') as source:
-        name, media_type, width, height = image_info(source)
-        source.seek(0)
-        with archive.open(name, 'w') as destination:
-            copyfileobj(source, destination)
-    return name, media_type, width, height
-
-
 def _heading_css(heading_style: HeadingStyle) -> str:
     if heading_style == HeadingStyle.DEFAULT:
         return """h2 {
@@ -265,7 +223,7 @@ h2.chapter-heading {
 
 def _write_archive(
     book: Book,
-    archive: ZipFile,
+    archive: ZipWriter,
     *,
     indent: bool,
     cover_page: bool,
@@ -301,61 +259,25 @@ def _write_archive(
     spine = _element(package, 'spine', toc='ncx')
     guide = _element(package, 'guide')
 
-    _write_entry(archive, 'mimetype', 'application/epub+zip', compress_type=ZIP_STORED)
+    archive.write('mimetype', b'application/epub+zip', compress=False)
     container = ET.Element(f'{{{CONTAINER}}}container', version='1.0', nsmap={None: CONTAINER})
     _element(
         _element(container, 'rootfiles'),
         'rootfile',
         **{'full-path': 'content.opf', 'media-type': 'application/oebps-package+xml'},
     )
-    _write_entry(archive, 'META-INF/container.xml', _xml(container))
+    archive.write('META-INF/container.xml', _xml(container))
 
-    text_indent = '2em' if indent else '0'
-    _write_entry(
-        archive,
-        'style.css',
-        f"""\
-@page {{
-  margin-top: 5pt;
-  margin-bottom: 5pt;
-}}
-body {{
-  font-size: 1em;
-  margin: 0 5pt;
-  padding: 0;
-}}
-h1, h2 {{
-  font-weight: bold;
-  line-height: 1.2;
-  text-align: center;
-  text-indent: 0;
-  page-break-after: avoid;
-}}
-h1 {{
-  font-size: 2em;
-  margin: 1em 0;
-}}
-h2 {{
-  font-size: 1.5em;
-  margin: 0.8em 0;
-}}
-p {{
-  line-height: 1.5;
-  text-indent: {text_indent};
-  margin: 0 0 0.5em;
-  padding: 0;
-}}
-"""
-        + _heading_css(heading_style),
-    )
+    archive.write('style.css', (stylesheet(indent) + _heading_css(heading_style)).encode('utf-8'))
     _element(manifest, 'item', id='style', href='style.css', **{'media-type': 'text/css'})
 
     if book.cover is not None:
-        name, media_type, width, height = _write_cover_image(archive, book.cover)
+        name, media_type, width, height, data = read_cover(book.cover)
+        archive.write(name, data)
         _element(manifest, 'item', id='cover', href=name, **{'media-type': media_type})
         _element(metadata, 'meta', name='cover', content='cover')
         if cover_page:
-            _write_entry(archive, 'cover.xhtml', _cover_page(labels.cover, book.language, name, width, height))
+            archive.write('cover.xhtml', _cover_page(labels.cover, book.language, name, width, height))
             _element(manifest, 'item', id='cover-page', href='cover.xhtml', **{'media-type': 'application/xhtml+xml'})
             _element(spine, 'itemref', idref='cover-page', linear='no')
             _element(guide, 'reference', type='cover', title=labels.cover, href='cover.xhtml')
@@ -381,7 +303,7 @@ p {{
     )
     for order, (page_id, title, paragraphs, heading) in enumerate(pages, 1):
         name = 'titlepage.xhtml' if page_id == 'title-page' else f'{page_id}.xhtml'
-        _write_entry(archive, name, _page(title, heading, paragraphs, book.language, heading_style=heading_style))
+        archive.write(name, _page(title, heading, paragraphs, book.language, heading_style=heading_style))
         _element(manifest, 'item', id=page_id, href=name, **{'media-type': 'application/xhtml+xml'})
         _element(spine, 'itemref', idref=page_id)
         if page_id == 'title-page':
@@ -393,44 +315,19 @@ p {{
             _element(_element(point, 'navLabel'), 'text', ' '.join(title))
             _element(point, 'content', src=name)
 
-    _write_entry(archive, 'toc.ncx', _xml(ncx))
-    _write_entry(archive, 'content.opf', _xml(package))
-
-
-def render_epub(
-    book: Book,
-    *,
-    indent: bool = False,
-    cover_page: bool = True,
-    heading_style: HeadingStyle = HeadingStyle.DEFAULT,
-) -> bytes:
-    """Return EPUB 2 bytes; indent=True sets a 2em first-line paragraph indent."""
-    output = BytesIO()
-    with ZipFile(output, 'w', compression=ZIP_DEFLATED) as archive:
-        _write_archive(book, archive, indent=indent, cover_page=cover_page, heading_style=heading_style)
-    return output.getvalue()
+    archive.write('toc.ncx', _xml(ncx))
+    archive.write('content.opf', _xml(package))
 
 
 def write_epub(
     book: Book,
-    path: str | Path,
+    output: ByteWriter,
     *,
     indent: bool = False,
     cover_page: bool = True,
     heading_style: HeadingStyle = HeadingStyle.DEFAULT,
-) -> Path:
-    """Write an EPUB atomically and return its path; the parent directory must exist."""
-    destination = Path(path)
-    temporary: Path | None = None
-    try:
-        with NamedTemporaryFile(
-            dir=destination.parent, prefix=f'.{destination.name}.', suffix='.tmp', delete=False
-        ) as file:
-            temporary = Path(file.name)
-            with ZipFile(file, 'w', compression=ZIP_DEFLATED) as archive:
-                _write_archive(book, archive, indent=indent, cover_page=cover_page, heading_style=heading_style)
-        temporary.replace(destination)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-    return destination
+) -> None:
+    """Build EPUB in memory and write it without closing or flushing output."""
+    archive = ZipWriter(output)
+    _write_archive(book, archive, indent=indent, cover_page=cover_page, heading_style=heading_style)
+    archive.finish()
