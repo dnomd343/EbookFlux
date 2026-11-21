@@ -1,4 +1,4 @@
-"""Uncompressed KF7 (MOBI version 6) serialization without INDX navigation."""
+"""KF7 (MOBI version 6) serialization without INDX navigation."""
 
 from hashlib import sha256
 from html import escape
@@ -7,6 +7,7 @@ from struct import pack, pack_into
 
 from ._epub import read_cover, validate_metadata, validate_text
 from ._output import ByteWriter, write_all
+from ._palmdoc import py_compress_doc
 from .models import Book
 
 _RECORD_SIZE = 4096
@@ -72,12 +73,12 @@ def _exth(book: Book) -> bytes:
     return b'EXTH' + pack('>II', 12 + len(data) + len(padding), len(records)) + data + padding
 
 
-def _record0(book: Book, text_length: int, count: int, image: int, flis: int, fcis: int) -> bytes:
+def _record0(book: Book, text_length: int, count: int, image: int, flis: int, fcis: int, *, compress: bool) -> bytes:
     exth = _exth(book)
     title = book.name.encode('utf-8')
     # Offsets below are relative to the beginning of record 0, including PalmDOC.
     header = bytearray(248)
-    pack_into('>HHIHHHH', header, 0, 1, 0, text_length, count, _RECORD_SIZE, 0, 0)
+    pack_into('>HHIHHHH', header, 0, 2 if compress else 1, 0, text_length, count, _RECORD_SIZE, 0, 0)
     header[16:20] = b'MOBI'
     uid = int.from_bytes(sha256(book.unique_id.encode('utf-8')).digest()[:4], 'big')
     language = book.language.replace('-', '_').lower()
@@ -137,14 +138,20 @@ def _pdb(book: Book, records: list[bytes]) -> bytes:
     return bytes(header) + bytes(entries) + b'\0\0' + b''.join(records)
 
 
-def write_mobi6(book: Book, output: ByteWriter, *, indent: bool = False, cover_page: bool = True) -> None:
-    """Write a complete KF7 book without compression or INDX, leaving output open.
+def write_mobi6(
+    book: Book, output: ByteWriter, *, indent: bool = False, cover_page: bool = True, compress: bool = True
+) -> None:
+    """Write KF7 with optional PalmDOC compression and no INDX, leaving output open.
 
-    Text is UTF-8 HTML in uncompressed PalmDOC records. JPEG/PNG cover bytes
-    are preserved. No KF8 payload, DRM, or generated table of contents is added.
+    Each 4096-byte UTF-8 HTML block is compressed independently by default.
+    Set compress=False for uncompressed text. JPEG/PNG cover bytes are preserved.
+    No KF8 payload, DRM, or generated table of contents is added.
     """
     text = _html(book, indent=indent, cover_page=cover_page)
-    records = [b''] + [text[i : i + _RECORD_SIZE] for i in range(0, len(text), _RECORD_SIZE)]
+    records = [b'']
+    for offset in range(0, len(text), _RECORD_SIZE):
+        block = text[offset : offset + _RECORD_SIZE]
+        records.append(py_compress_doc(block) if compress else block)
     count = len(records) - 1
     if count > 0xFFFF - 4:
         raise ValueError('MOBI6 exceeds the PalmDB record limit')
@@ -162,5 +169,5 @@ def write_mobi6(book: Book, output: ByteWriter, *, indent: bool = False, cover_p
         + bytes.fromhex('00000000 00000028 00000000 00000028 00000008 00010001 00000000')
     )
     records.append(b'\xe9\x8e\r\n')
-    records[0] = _record0(book, len(text), count, image, flis, fcis)
+    records[0] = _record0(book, len(text), count, image, flis, fcis, compress=compress)
     write_all(output, _pdb(book, records))
