@@ -1,5 +1,6 @@
 """Pure Python PalmDOC compressor."""
 
+
 def py_compress_doc(data: bytes) -> bytes:
     """Search only the 2047-byte window. A three-byte probe avoids longer searches
     when no back reference is possible. Matches must end before the current

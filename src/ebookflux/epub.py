@@ -63,10 +63,7 @@ def _element(
 
 
 def _xml(root: ET._Element) -> bytes:
-    doctype = None
-    if root.tag == f'{{{XHTML}}}html' and root.find(f'.//{{{SVG}}}svg') is None:
-        doctype = '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">'
-    data = ET.tostring(root, encoding='utf-8', xml_declaration=True, pretty_print=True, doctype=doctype)
+    data = ET.tostring(root, encoding='utf-8', xml_declaration=True, pretty_print=True)
     declaration, document = data.split(b'\n', 1)
     return declaration.replace(b"'", b'"') + b'\n' + document
 
@@ -74,7 +71,6 @@ def _xml(root: ET._Element) -> bytes:
 def _document(title: str, language: str, *, style: str | None = None) -> tuple[ET._Element, ET._Element]:
     root = ET.Element(f'{{{XHTML}}}html', {f'{{{XML}}}lang': language}, nsmap={None: XHTML})
     head = _element(root, 'head')
-    _element(head, 'meta', **{'http-equiv': 'Content-Type', 'content': 'text/html; charset=utf-8'})
     _element(head, 'title', title)
     if style is None:
         _element(head, 'link', rel='stylesheet', type='text/css', href='style.css')
@@ -116,7 +112,6 @@ def _cover_page(title: str, language: str, name: str, width: int, height: int) -
         body,
         f'{{{SVG}}}svg',
         nsmap={None: SVG, 'xlink': XLINK},
-        version='1.1',
         width='100%',
         height='100%',
         viewBox=f'0 0 {width} {height}',
@@ -220,7 +215,7 @@ def _write_archive(
         write_page(page_id, name, chapter.title, chapter.paragraphs, 'h2')
         if order == 1:
             _element(guide, 'reference', type='text', title=labels.text, href=name)
-        point = _element(navigation, 'navPoint', id=page_id, playOrder=str(order))
+        point = _element(navigation, 'navPoint', id=page_id)
         _element(_element(point, 'navLabel'), 'text', ' '.join(chapter.title))
         _element(point, 'content', src=name)
 

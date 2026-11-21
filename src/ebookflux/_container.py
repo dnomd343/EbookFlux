@@ -36,9 +36,9 @@ class EpubContainer:
         """Add bytes at a relative archive path, optionally without compression."""
         self._archive.write(name, data, compress=compress)
 
-    def write_xml(self, name: str, root: ET._Element, *, doctype: str | None = None) -> None:
+    def write_xml(self, name: str, root: ET._Element) -> None:
         """Serialize UTF-8 XML using the container's compression level."""
-        data = ET.tostring(root, encoding='utf-8', xml_declaration=True, pretty_print=True, doctype=doctype)
+        data = ET.tostring(root, encoding='utf-8', xml_declaration=True, pretty_print=True)
         declaration, document = data.split(b'\n', 1)
         self.write(name, declaration.replace(b"'", b'"') + b'\n' + document)
 

@@ -50,23 +50,23 @@ def _element(parent: ET._Element, tag: str, text: str | None = None, **attribute
 
 
 def _xml(root: ET._Element) -> bytes:
-    doctype = '<!DOCTYPE html>' if root.tag == f'{{{XHTML}}}html' else None
-    data = ET.tostring(root, encoding='utf-8', xml_declaration=True, pretty_print=True, doctype=doctype)
+    data = ET.tostring(root, encoding='utf-8', xml_declaration=True, pretty_print=True)
     declaration, document = data.split(b'\n', 1)
     return declaration.replace(b"'", b'"') + b'\n' + document
 
 
-def _document(title: str, language: str, *, style: str | None = None) -> tuple[ET._Element, ET._Element]:
+def _document(
+    title: str, language: str, *, style: str | None = None, stylesheet: bool = True
+) -> tuple[ET._Element, ET._Element]:
     root = ET.Element(
         f'{{{XHTML}}}html', {f'{{{XML}}}lang': language, 'lang': language}, nsmap={None: XHTML, 'epub': EPUB}
     )
     head = _element(root, 'head')
-    _element(head, 'meta', **{'http-equiv': 'Content-Type', 'content': 'text/html; charset=utf-8'})
     _element(head, 'title', title)
-    if style is None:
-        _element(head, 'link', rel='stylesheet', type='text/css', href='style.css')
-    else:
-        _element(head, 'style', style, type='text/css')
+    if style is not None:
+        _element(head, 'style', style)
+    elif stylesheet:
+        _element(head, 'link', rel='stylesheet', href='style.css')
     return root, _element(root, 'body')
 
 
@@ -92,23 +92,20 @@ def _cover_page(title: str, language: str, name: str, width: int, height: int) -
             'width': '100%',
             'height': '100%',
             'viewBox': f'0 0 {width} {height}',
-            'role': 'img',
-            'aria-labelledby': 'cover-title',
         },
         nsmap={None: SVG, 'xlink': XLINK},
     )
-    _element(svg, 'title', title, id='cover-title')
     _element(svg, 'image', width=str(width), height=str(height), **{f'{{{XLINK}}}href': name})
     return _xml(root)
 
 
 def _navigation(book: Book, labels: Labels, width: int, *, cover_page: bool) -> bytes:
-    root, body = _document(labels.toc, book.language)
+    root, body = _document(labels.toc, book.language, stylesheet=False)
     toc = _element(body, 'nav', **{f'{{{EPUB}}}type': 'toc', 'role': 'doc-toc'})
     entries = _element(toc, 'ol')
     for index, chapter in enumerate(book.chapters, 1):
         _element(_element(entries, 'li'), 'a', chapter.title[0], href=f'chapter-{index:0{width}d}.xhtml')
-    landmarks = _element(body, 'nav', **{f'{{{EPUB}}}type': 'landmarks'}, hidden='hidden')
+    landmarks = _element(body, 'nav', **{f'{{{EPUB}}}type': 'landmarks'}, hidden='')
     entries = _element(landmarks, 'ol')
     targets = [
         ('titlepage', labels.title_page, 'titlepage.xhtml'),
@@ -133,12 +130,14 @@ def _write_archive(
     timestamp = _modified(modified)
     labels = Labels.for_language(book.language)
     width = len(str(len(book.chapters)))
-    package = ET.Element(f'{{{OPF}}}package', {'version': '3.0', 'unique-identifier': 'book-id'}, nsmap={None: OPF})
-    metadata = ET.SubElement(package, f'{{{OPF}}}metadata', nsmap={'dc': DC})
+    package = ET.Element(
+        f'{{{OPF}}}package', {'version': '3.0', 'unique-identifier': 'book-id'}, nsmap={None: OPF, 'dc': DC}
+    )
+    metadata = _element(package, 'metadata')
     _element(metadata, f'{{{DC}}}identifier', book.unique_id, id='book-id')
     _element(metadata, f'{{{DC}}}title', book.name)
     _element(metadata, f'{{{DC}}}language', book.language)
-    _element(metadata, 'meta', timestamp, property='dcterms:modified', scheme='dcterms:W3CDTF')
+    _element(metadata, 'meta', timestamp, property='dcterms:modified')
     for tag, prefix, role, names in (
         (f'{{{DC}}}creator', 'author', 'aut', book.authors),
         (f'{{{DC}}}contributor', 'producer', 'bkp', book.producers),
