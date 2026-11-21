@@ -3,10 +3,10 @@
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from struct import Struct
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 from zlib import crc32
 
-from ._compression import Compression
+from ._compression import CompressionPreset
 from ._compression import compress as compress_data
 from ._output import ByteWriter, write_all
 
@@ -16,6 +16,8 @@ _END = Struct('<4s4H2IH')
 _ZIP32_LIMIT = 0xFFFFFFFF
 _MAX_ENTRIES = 0xFFFE
 _WORKERS = 8
+
+CompressionMethod = Literal['store'] | CompressionPreset
 
 
 def _check_size(value: int) -> None:
@@ -34,21 +36,16 @@ class _Entry(NamedTuple):
 class ZipWriter:
     """Write minimal ZIP records in order, with bounded parallel Zopfli compression."""
 
-    def __init__(self, output: ByteWriter, *, compression: int = 6) -> None:
-        if type(compression) is not int or not (0 <= compression <= 12 or compression in (30, 3000)):
-            raise ValueError('ZIP compression must be 0 to 12 (libdeflate), 30 (HIGH), or 3000 (EXTREME)')
-        self._pool = (
-            ThreadPoolExecutor(max_workers=_WORKERS) if compression in (Compression.HIGH, Compression.EXTREME) else None
-        )
+    def __init__(self, output: ByteWriter) -> None:
+        self._pool: ThreadPoolExecutor | None = None
         self._pending: deque[_Entry] = deque()
-        self._compression = compression
         self._output = output
         self._entries: dict[bytes, bytes] = {}
         self._offset = 0
         self._directory_size = 0
         self._state = 'open'
 
-    def write(self, name: str, data: bytes, *, compress: bool = True) -> None:
+    def write(self, name: str, data: bytes, *, compression: CompressionMethod = 'standard') -> None:
         """Add a complete file; names are relative ZIP paths separated by /."""
         if self._state != 'open':
             raise ValueError('ZIP writer is no longer open')
@@ -71,21 +68,22 @@ class ZipWriter:
             raise ValueError('ZIP64 is not supported')
         if not isinstance(data, bytes):
             raise TypeError('ZIP entry data must be bytes')
-        if not isinstance(compress, bool):
-            raise TypeError('compress must be bool')
+        if not isinstance(compression, str) or compression not in ('store', 'standard', 'high', 'extreme'):
+            raise ValueError('ZIP compression must be store, standard, high, or extreme')
+        compressed = compression != 'store'
         _check_size(len(data))
         self._state = 'failed'
         try:
-            if compress:
-                payload = (
-                    self._pool.submit(compress_data, data, self._compression)
-                    if self._pool
-                    else compress_data(data, self._compression)
-                )
-            else:
+            if compression == 'store':
                 payload = data
+            elif compression == 'standard':
+                payload = compress_data(data, compression)
+            else:
+                if self._pool is None:
+                    self._pool = ThreadPoolExecutor(max_workers=_WORKERS)
+                payload = self._pool.submit(compress_data, data, compression)
             self._entries[filename] = b''
-            self._pending.append(_Entry(filename, len(data), crc32(data), compress, payload))
+            self._pending.append(_Entry(filename, len(data), crc32(data), compressed, payload))
             self._drain()
         except BaseException:
             self.abort()

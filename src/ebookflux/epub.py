@@ -5,8 +5,8 @@ from importlib.metadata import version
 
 from lxml import etree as ET
 
-from ._container import Compression, EpubContainer
-from ._epub import chapter_id, read_cover, validate_metadata, validate_text
+from ._container import EpubContainer
+from ._epub import EpubCompression, chapter_id, read_cover, validate_metadata, validate_text
 from ._labels import Labels
 from ._output import ByteWriter
 from ._styles import (
@@ -141,6 +141,7 @@ def _write_archive(
     book: Book,
     archive: EpubContainer,
     *,
+    compression: EpubCompression,
     indent: bool,
     compact: bool,
     cover_page: bool,
@@ -181,7 +182,7 @@ def _write_archive(
 
     if book.cover is not None:
         name, media_type, width, height, data = read_cover(book.cover)
-        archive.write(name, data, compress=False)
+        archive.write(name, data, compress=compression != EpubCompression.STANDARD)
         _element(manifest, 'item', id='cover', href=name, **{'media-type': media_type})
         _element(metadata, 'meta', name='cover', content='cover')
         if cover_page:
@@ -232,7 +233,7 @@ def write_epub(
     book: Book,
     output: ByteWriter,
     *,
-    compression: Compression = Compression.STANDARD,
+    compression: EpubCompression = EpubCompression.STANDARD,
     indent: bool = False,
     compact: bool = False,
     cover_page: bool = True,
@@ -241,5 +242,11 @@ def write_epub(
     """Write EPUB records incrementally without closing or flushing output."""
     with EpubContainer(output, compression=compression, compact=compact) as archive:
         _write_archive(
-            book, archive, indent=indent, compact=compact, cover_page=cover_page, heading_style=heading_style
+            book,
+            archive,
+            compression=compression,
+            indent=indent,
+            compact=compact,
+            cover_page=cover_page,
+            heading_style=heading_style,
         )

@@ -37,7 +37,7 @@ with open('book.txt', 'wb') as output:
 
 EPUB output is written incrementally to a binary stream requiring only `write(bytes) -> int`; seeking is not required. The stream is left open and is not flushed. An error can leave partial output. ZIP records contain no comments, extra fields, permissions, encryption, or data descriptors; ZIP64 is not supported.
 
-Pass `compression=Compression.HIGH` or `Compression.EXTREME` to either EPUB exporter (import `Compression` from `ebookflux`):
+Pass `compression=EpubCompression.HIGH` or `EpubCompression.EXTREME` to either EPUB exporter (import `EpubCompression` from `ebookflux`):
 
 | Preset | Compression |
 | --- | --- |
@@ -45,7 +45,7 @@ Pass `compression=Compression.HIGH` or `Compression.EXTREME` to either EPUB expo
 | `HIGH` | Zopfli, 30 iterations |
 | `EXTREME` | Zopfli, smallest result from 10, 20, 30, 100, 1000 and 3000 iterations |
 
-Zopfli uses unlimited block splitting and 8 internal worker threads. A bounded queue preserves file order; only the calling thread writes output. JPEG/PNG covers are stored without ZIP compression.
+Zopfli uses unlimited block splitting; files are compressed in parallel with up to 8 worker threads. A bounded queue preserves file order; only the calling thread writes output. HIGH and EXTREME also apply their respective ZIP compression strategies to JPEG/PNG covers, preserving the original image bytes. STANDARD stores covers without ZIP compression.
 
 All exporters write to binary streams and return `None`. Open files with `wb`; the caller is responsible for closing them.
 

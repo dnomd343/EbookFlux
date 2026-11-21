@@ -1,9 +1,18 @@
-"""Shared EPUB input validation and resources; format-specific XML stays in exporters."""
+"""Shared EPUB presets, input validation and resources; exporters own format-specific XML."""
 
+from enum import StrEnum
 from pathlib import Path
 
 from ._images import image_info
 from .models import Book
+
+
+class EpubCompression(StrEnum):
+    """EPUB compression presets; HIGH and EXTREME also compress cover images."""
+
+    STANDARD = 'standard'
+    HIGH = 'high'
+    EXTREME = 'extreme'
 
 
 def chapter_id(index: int, width: int, *, compact: bool) -> str:

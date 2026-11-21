@@ -1,6 +1,6 @@
 """Public EbookFlux API."""
 
-from ._compression import Compression
+from ._epub import EpubCompression
 from ._output import ByteWriter
 from .epub import HeadingStyle, write_epub
 from .epub3 import write_epub3
@@ -12,7 +12,7 @@ __all__ = [
     'Book',
     'ByteWriter',
     'Chapter',
-    'Compression',
+    'EpubCompression',
     'HeadingStyle',
     'write_epub',
     'write_epub3',
