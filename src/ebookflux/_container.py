@@ -12,8 +12,8 @@ class Compression(IntEnum):
     """DEFLATE compression levels used by an EPUB container."""
 
     STANDARD = 6
-    HIGH = 8
-    EXTREME = 9
+    HIGH = 9
+    EXTREME = 12
 
 
 class EpubContainer:

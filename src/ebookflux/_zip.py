@@ -1,8 +1,9 @@
 """Minimal ZIP writer with independent raw DEFLATE streams and no extra metadata."""
 
 from struct import Struct
-from zlib import compress as deflate
 from zlib import crc32
+
+from deflate import deflate_compress
 
 from ._output import ByteWriter, write_all
 
@@ -22,8 +23,8 @@ class ZipWriter:
     """Write minimal ZIP records to a write-only stream, retaining only the directory."""
 
     def __init__(self, output: ByteWriter, *, compression: int = 6) -> None:
-        if type(compression) is not int or not 0 <= compression <= 9:
-            raise ValueError('ZIP compression must be an integer from 0 to 9')
+        if type(compression) is not int or not 0 <= compression <= 12:
+            raise ValueError('ZIP compression must be an integer from 0 to 12')
         self._compression = compression
         self._output = output
         self._entries: dict[str, bytes] = {}
@@ -56,7 +57,7 @@ class ZipWriter:
             flags = 0 if name.isascii() else 0x0800
             method = 8 if compress else 0
             version = 20 if compress else 10
-            payload = deflate(data, self._compression, wbits=-15) if compress else data
+            payload = bytes(deflate_compress(data, self._compression)) if compress else data
             offset = self._offset + _LOCAL.size + len(filename) + len(payload)
             directory_size = self._directory_size + _CENTRAL.size + len(filename)
             _check_size(offset + directory_size + _END.size)
