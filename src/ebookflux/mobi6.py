@@ -1,0 +1,166 @@
+"""Uncompressed KF7 (MOBI version 6) serialization without INDX navigation."""
+
+from hashlib import sha256
+from html import escape
+from locale import windows_locale
+from struct import pack, pack_into
+
+from ._epub import read_cover, validate_metadata, validate_text
+from ._output import ByteWriter, write_all
+from .models import Book
+
+_RECORD_SIZE = 4096
+_NULL = 0xFFFFFFFF
+
+
+def _html(book: Book, *, indent: bool, cover_page: bool) -> bytes:
+    validate_metadata(book)
+    parts = [
+        '<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8">',
+        f'<title>{escape(book.name)}</title></head><body>',
+    ]
+    if cover_page and book.cover is not None:
+        parts.append('<p align="center"><img recindex="00001"></p><mbp:pagebreak/>')
+    parts.append(f'<h1>{escape(book.name)}</h1>')
+
+    def paragraph(text: str) -> None:
+        text = escape(text.replace('\r\n', '\n').replace('\r', '\n')).replace('\n', '<br/>')
+        parts.append(f'<p width="{"2em" if indent else "0"}">{text}</p>')
+
+    for text in book.blurb:
+        paragraph(text)
+    for index, chapter in enumerate(book.chapters):
+        field = f'chapters[{index}]'
+        if not isinstance(chapter.title, tuple) or not chapter.title:
+            raise ValueError(f'{field}.title must be a nonempty tuple of strings')
+        for line, text in enumerate(chapter.title):
+            validate_text(text, f'{field}.title[{line}]')
+        if not chapter.paragraphs:
+            raise ValueError(f'{field} needs at least one paragraph')
+        parts.append('<mbp:pagebreak/><h2>' + '<br/>'.join(escape(t) for t in chapter.title) + '</h2>')
+        for number, text in enumerate(chapter.paragraphs):
+            validate_text(text, f'{field}.paragraphs[{number}]')
+            paragraph(text)
+    parts.append('</body></html>')
+    return ''.join(parts).encode('utf-8')
+
+
+def _exth(book: Book) -> bytes:
+    records: list[bytes] = []
+
+    def add(kind: int, value: str | bytes) -> None:
+        data = value.encode('utf-8') if isinstance(value, str) else value
+        records.append(pack('>II', kind, len(data) + 8) + data)
+
+    for author in book.authors:
+        add(100, author)
+    if book.publisher is not None:
+        add(101, book.publisher)
+    if book.blurb:
+        add(103, '\n'.join(book.blurb))
+    for producer in book.producers:
+        add(108, producer)
+    for link in book.links:
+        add(118, link)
+    add(112, book.unique_id)
+    add(503, book.name)
+    add(524, book.language)
+    if book.cover is not None:
+        add(201, pack('>I', 0))  # Relative to the first image record.
+    data = b''.join(records)
+    padding = bytes(-(12 + len(data)) % 4)
+    return b'EXTH' + pack('>II', 12 + len(data) + len(padding), len(records)) + data + padding
+
+
+def _record0(book: Book, text_length: int, count: int, image: int, flis: int, fcis: int) -> bytes:
+    exth = _exth(book)
+    title = book.name.encode('utf-8')
+    # Offsets below are relative to the beginning of record 0, including PalmDOC.
+    header = bytearray(248)
+    pack_into('>HHIHHHH', header, 0, 1, 0, text_length, count, _RECORD_SIZE, 0, 0)
+    header[16:20] = b'MOBI'
+    uid = int.from_bytes(sha256(book.unique_id.encode('utf-8')).digest()[:4], 'big')
+    language = book.language.replace('-', '_').lower()
+    locales = {name.lower(): code for code, name in windows_locale.items()}
+    locale = locales.get(
+        language,
+        next((code & 0x3FF for name, code in locales.items() if name.split('_')[0] == language.split('_')[0]), 0),
+    )
+    fields = {
+        20: 232,
+        24: 2,
+        28: 65001,
+        32: uid,
+        36: 6,
+        **dict.fromkeys(range(40, 80, 4), _NULL),
+        80: count + 1,
+        84: len(header) + len(exth),
+        88: len(title),
+        92: locale,
+        104: 6,
+        108: image,
+        128: 0x40,
+        164: _NULL,
+        168: _NULL,
+        196: 1,
+        200: fcis,
+        204: 1,
+        208: flis,
+        212: 1,
+        224: _NULL,
+        232: _NULL,
+        236: _NULL,
+        244: _NULL,
+    }
+    for offset, value in fields.items():
+        pack_into('>I', header, offset, value)
+    pack_into('>HH', header, 192, 1, count)
+    return bytes(header) + exth + title + b'\0'
+
+
+def _pdb(book: Book, records: list[bytes]) -> bytes:
+    count = len(records)
+    if count > 0xFFFF:
+        raise ValueError('MOBI6 exceeds the PalmDB limit of 65535 records')
+    header = bytearray(78)
+    name = book.name.encode('ascii', 'replace').replace(b'\0', b'_')[:31]
+    header[: len(name)] = name
+    header[60:68] = b'BOOKMOBI'
+    pack_into('>IIH', header, 68, 2 * count - 1, 0, count)
+    offset = 78 + 8 * count + 2
+    entries = bytearray()
+    for index, record in enumerate(records):
+        if offset + len(record) > _NULL:
+            raise ValueError('MOBI6 exceeds the PalmDB 32-bit size limit')
+        entries.extend(pack('>II', offset, 2 * index))
+        offset += len(record)
+    return bytes(header) + bytes(entries) + b'\0\0' + b''.join(records)
+
+
+def write_mobi6(book: Book, output: ByteWriter, *, indent: bool = False, cover_page: bool = True) -> None:
+    """Write a complete KF7 book without compression or INDX, leaving output open.
+
+    Text is UTF-8 HTML in uncompressed PalmDOC records. JPEG/PNG cover bytes
+    are preserved. No KF8 payload, DRM, or generated table of contents is added.
+    """
+    text = _html(book, indent=indent, cover_page=cover_page)
+    records = [b''] + [text[i : i + _RECORD_SIZE] for i in range(0, len(text), _RECORD_SIZE)]
+    count = len(records) - 1
+    if count > 0xFFFF - 4:
+        raise ValueError('MOBI6 exceeds the PalmDB record limit')
+    image = _NULL
+    if book.cover is not None:
+        image = len(records)
+        records.append(read_cover(book.cover)[4])
+    flis = len(records)
+    records.append(pack('>4s8I', b'FLIS', 8, 0x410000, 0, _NULL, 0x10003, 3, 1, _NULL))
+    fcis = len(records)
+    records.append(
+        b'FCIS'
+        + pack('>4I', 20, 16, 2, 0)
+        + pack('>I', len(text))
+        + bytes.fromhex('00000000 00000028 00000000 00000028 00000008 00010001 00000000')
+    )
+    records.append(b'\xe9\x8e\r\n')
+    records[0] = _record0(book, len(text), count, image, flis, fcis)
+    write_all(output, _pdb(book, records))

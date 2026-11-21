@@ -1,11 +1,11 @@
 # EbookFlux
 
-A Python library for organizing plain-text books and exporting them as EPUB 2, EPUB 3, and UTF-8 TXT.
+A Python library for organizing plain-text books and exporting them as EPUB 2, EPUB 3, KF7/MOBI6, and UTF-8 TXT.
 
 ## Usage
 
 ```python
-from ebookflux import Book, Chapter, write_epub, write_epub3, write_txt
+from ebookflux import Book, Chapter, write_epub, write_epub3, write_mobi6, write_txt
 
 book = Book(
     name='My Book',
@@ -23,6 +23,9 @@ with open('book.epub', 'wb') as output:
 
 with open('book-3.epub', 'wb') as output:
     write_epub3(book, output, indent=True)
+
+with open('book.mobi', 'wb') as output:
+    write_mobi6(book, output, indent=True)
 
 with open('book.txt', 'wb') as output:
     write_txt(book, output, indent=True)
