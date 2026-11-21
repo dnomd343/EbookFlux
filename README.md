@@ -35,6 +35,8 @@ with open('book.txt', 'wb') as output:
 
 `write_epub()` and `write_epub3()` accept `compact=True` to disable XML formatting indentation, the newline after the XML declaration, and the trailing newline, and to minify embedded and external CSS. Chapter IDs and filenames use `c1`, `c2`, … and `c1.xhtml`, `c2.xhtml`, … without zero padding. Text whitespace is preserved; the default is `compact=False`.
 
+EPUB output is written incrementally to a binary stream requiring only `write(bytes) -> int`; seeking is not required. The stream is left open and is not flushed. An error can leave partial output. ZIP records contain no comments, extra fields, permissions, encryption, or data descriptors; ZIP64 is not supported.
+
 All exporters write to binary streams and return `None`. Open files with `wb`; the caller is responsible for closing them.
 
 ## License

@@ -181,7 +181,7 @@ def _write_archive(
 
     if book.cover is not None:
         name, media_type, width, height, data = read_cover(book.cover)
-        archive.write(name, data)
+        archive.write(name, data, compress=False)
         _element(manifest, 'item', id='cover', href=name, **{'media-type': media_type})
         _element(metadata, 'meta', name='cover', content='cover')
         if cover_page:
@@ -237,7 +237,7 @@ def write_epub(
     cover_page: bool = True,
     heading_style: HeadingStyle = HeadingStyle.DEFAULT,
 ) -> None:
-    """Build EPUB in memory and write it without closing or flushing output."""
+    """Write EPUB records incrementally without closing or flushing output."""
     archive = EpubContainer(output, compression=Compression.STANDARD, compact=compact)
     _write_archive(book, archive, indent=indent, compact=compact, cover_page=cover_page, heading_style=heading_style)
     archive.finish()
