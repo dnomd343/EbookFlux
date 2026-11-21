@@ -1,4 +1,4 @@
-"""KF7 (MOBI version 6) serialization without INDX navigation."""
+"""KF7 (MOBI version 6) serialization with flat INDX chapter navigation."""
 
 from hashlib import sha256
 from html import escape
@@ -6,6 +6,7 @@ from locale import windows_locale
 from struct import pack, pack_into
 
 from ._epub import read_cover, validate_metadata, validate_text
+from ._mobi_index import IndexEntry, build_index, trailing_index
 from ._output import ByteWriter, write_all
 from ._palmdoc import py_compress_doc
 from .models import Book
@@ -14,7 +15,7 @@ _RECORD_SIZE = 4096
 _NULL = 0xFFFFFFFF
 
 
-def _html(book: Book, *, indent: bool, cover_page: bool) -> bytes:
+def _html(book: Book, *, indent: bool, cover_page: bool) -> tuple[bytes, list[IndexEntry]]:
     validate_metadata(book)
     parts = [
         '<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8">',
@@ -24,9 +25,15 @@ def _html(book: Book, *, indent: bool, cover_page: bool) -> bytes:
         parts.append('<p align="center"><img recindex="00001"></p><mbp:pagebreak/>')
     parts.append(f'<h1>{escape(book.name)}</h1>')
 
+    content = bytearray(''.join(parts).encode('utf-8'))
+    positions: list[tuple[str, int]] = []
+
+    def append(value: str) -> None:
+        content.extend(value.encode('utf-8'))
+
     def paragraph(text: str) -> None:
         text = escape(text.replace('\r\n', '\n').replace('\r', '\n')).replace('\n', '<br/>')
-        parts.append(f'<p width="{"2em" if indent else "0"}">{text}</p>')
+        append(f'<p width="{"2em" if indent else "0"}">{text}</p>')
 
     for text in book.blurb:
         paragraph(text)
@@ -38,12 +45,19 @@ def _html(book: Book, *, indent: bool, cover_page: bool) -> bytes:
             validate_text(text, f'{field}.title[{line}]')
         if not chapter.paragraphs:
             raise ValueError(f'{field} needs at least one paragraph')
-        parts.append('<mbp:pagebreak/><h2>' + '<br/>'.join(escape(t) for t in chapter.title) + '</h2>')
+        append('<mbp:pagebreak/>')
+        positions.append((' '.join(chapter.title), len(content)))
+        append('<h2>' + '<br/>'.join(escape(t) for t in chapter.title) + '</h2>')
         for number, text in enumerate(chapter.paragraphs):
             validate_text(text, f'{field}.paragraphs[{number}]')
             paragraph(text)
-    parts.append('</body></html>')
-    return ''.join(parts).encode('utf-8')
+    body_end = len(content)
+    append('</body></html>')
+    entries = []
+    for index, (title, offset) in enumerate(positions):
+        end = positions[index + 1][1] if index + 1 < len(positions) else body_end
+        entries.append(IndexEntry(title, offset, end - offset))
+    return bytes(content), entries
 
 
 def _exth(book: Book) -> bytes:
@@ -62,7 +76,7 @@ def _exth(book: Book) -> bytes:
     for producer in book.producers:
         add(108, producer)
     for link in book.links:
-        add(118, link)
+        add(112, link)  # Source; EXTH 118 is reserved for retail price.
     add(112, book.unique_id)
     add(503, book.name)
     add(524, book.language)
@@ -73,7 +87,9 @@ def _exth(book: Book) -> bytes:
     return b'EXTH' + pack('>II', 12 + len(data) + len(padding), len(records)) + data + padding
 
 
-def _record0(book: Book, text_length: int, count: int, image: int, flis: int, fcis: int, *, compress: bool) -> bytes:
+def _record0(
+    book: Book, text_length: int, count: int, image: int, flis: int, fcis: int, *, compress: bool, index: int
+) -> bytes:
     exth = _exth(book)
     title = book.name.encode('utf-8')
     # Offsets below are relative to the beginning of record 0, including PalmDOC.
@@ -111,11 +127,12 @@ def _record0(book: Book, text_length: int, count: int, image: int, flis: int, fc
         224: _NULL,
         232: _NULL,
         236: _NULL,
-        244: _NULL,
+        240: 2,  # Text records carry uncompressed TBS indexing trailers.
+        244: index,
     }
     for offset, value in fields.items():
         pack_into('>I', header, offset, value)
-    pack_into('>HH', header, 192, 1, count)
+    pack_into('>HH', header, 192, 1, flis - 1)
     return bytes(header) + exth + title + b'\0'
 
 
@@ -141,20 +158,23 @@ def _pdb(book: Book, records: list[bytes]) -> bytes:
 def write_mobi6(
     book: Book, output: ByteWriter, *, indent: bool = False, cover_page: bool = True, compress: bool = True
 ) -> None:
-    """Write KF7 with optional PalmDOC compression and no INDX, leaving output open.
+    """Write KF7 with PalmDOC compression and flat chapter navigation, leaving output open.
 
     Each 4096-byte UTF-8 HTML block is compressed independently by default.
     Set compress=False for uncompressed text. JPEG/PNG cover bytes are preserved.
-    No KF8 payload, DRM, or generated table of contents is added.
+    Navigation follows Book.chapters; no HTML contents page, KF8, or DRM is added.
     """
-    text = _html(book, indent=indent, cover_page=cover_page)
+    text, entries = _html(book, indent=indent, cover_page=cover_page)
+    trailers = trailing_index(entries, len(text))
     records = [b'']
-    for offset in range(0, len(text), _RECORD_SIZE):
+    for number, offset in enumerate(range(0, len(text), _RECORD_SIZE)):
         block = text[offset : offset + _RECORD_SIZE]
-        records.append(py_compress_doc(block) if compress else block)
+        records.append((py_compress_doc(block) if compress else block) + trailers[number])
     count = len(records) - 1
     if count > 0xFFFF - 4:
         raise ValueError('MOBI6 exceeds the PalmDB record limit')
+    index = len(records)
+    records.extend(build_index(entries))
     image = _NULL
     if book.cover is not None:
         image = len(records)
@@ -169,5 +189,7 @@ def write_mobi6(
         + bytes.fromhex('00000000 00000028 00000000 00000028 00000008 00010001 00000000')
     )
     records.append(b'\xe9\x8e\r\n')
-    records[0] = _record0(book, len(text), count, image, flis, fcis, compress=compress)
+    if len(records) > 0xFFFF:
+        raise ValueError('MOBI6 exceeds the PalmDB limit of 65535 records')
+    records[0] = _record0(book, len(text), count, image, flis, fcis, compress=compress, index=index)
     write_all(output, _pdb(book, records))
