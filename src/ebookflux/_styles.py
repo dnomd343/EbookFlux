@@ -1,5 +1,15 @@
 """Shared CSS resources and ordered stylesheet composition."""
 
+from typing import cast
+
+from rcssmin import cssmin
+
+
+def compact_css(css: str, *, compact: bool) -> str:
+    """Minify CSS syntax only when compact output is requested."""
+    return cast(str, cssmin(css)) if compact else css
+
+
 BASE_CSS_TEMPLATE = """@page {
   margin-top: 5pt;
   margin-bottom: 5pt;
@@ -114,7 +124,7 @@ DIAMOND_LINE_CSS = """.chapter-rule {
 """
 
 
-def stylesheet(indent: bool, *append: str) -> str:
+def stylesheet(indent: bool, *append: str, compact: bool = False) -> str:
     """Compose base CSS followed by overrides in caller-supplied order."""
     base = BASE_CSS_TEMPLATE.replace('$text_indent', '2em' if indent else '0')
-    return base + ''.join(append)
+    return compact_css(base + ''.join(append), compact=compact)

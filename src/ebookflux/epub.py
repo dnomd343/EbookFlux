@@ -6,10 +6,18 @@ from importlib.metadata import version
 from lxml import etree as ET
 
 from ._container import Compression, EpubContainer
-from ._epub import read_cover, validate_metadata, validate_text
+from ._epub import chapter_id, read_cover, validate_metadata, validate_text
 from ._labels import Labels
 from ._output import ByteWriter
-from ._styles import COVER_CSS, DECORATED_HEADING_CSS, DIAMOND_LINE_CSS, FADE_LINE_CSS, LEFT_HEADING_CSS, stylesheet
+from ._styles import (
+    COVER_CSS,
+    DECORATED_HEADING_CSS,
+    DIAMOND_LINE_CSS,
+    FADE_LINE_CSS,
+    LEFT_HEADING_CSS,
+    compact_css,
+    stylesheet,
+)
 from .models import Book
 
 
@@ -62,12 +70,6 @@ def _element(
     return element
 
 
-def _xml(root: ET._Element) -> bytes:
-    data = ET.tostring(root, encoding='utf-8', xml_declaration=True, pretty_print=True)
-    declaration, document = data.split(b'\n', 1)
-    return declaration.replace(b"'", b'"') + b'\n' + document
-
-
 def _document(title: str, language: str, *, style: str | None = None) -> tuple[ET._Element, ET._Element]:
     root = ET.Element(f'{{{XHTML}}}html', {f'{{{XML}}}lang': language}, nsmap={None: XHTML})
     head = _element(root, 'head')
@@ -86,7 +88,7 @@ def _page(
     language: str,
     *,
     heading_style: HeadingStyle,
-) -> bytes:
+) -> ET._Element:
     root, body = _document(' '.join(title), language)
     element = _element(body, heading)
     if heading == 'h2' and heading_style in (HeadingStyle.FADE_LINE, HeadingStyle.DIAMOND_LINE):
@@ -103,11 +105,11 @@ def _page(
         paragraph = _element(body, 'p', lines[0])
         for line in lines[1:]:
             _element(paragraph, 'br').tail = line
-    return _xml(root)
+    return root
 
 
-def _cover_page(title: str, language: str, name: str, width: int, height: int) -> bytes:
-    root, body = _document(title, language, style=COVER_CSS)
+def _cover_page(title: str, language: str, name: str, width: int, height: int, *, compact: bool = False) -> ET._Element:
+    root, body = _document(title, language, style=compact_css(COVER_CSS, compact=compact))
     svg = ET.SubElement(
         body,
         f'{{{SVG}}}svg',
@@ -123,7 +125,7 @@ def _cover_page(title: str, language: str, name: str, width: int, height: int) -
         height=str(height),
         **{f'{{{XLINK}}}href': name},
     )
-    return _xml(root)
+    return root
 
 
 def _heading_css(heading_style: HeadingStyle) -> str:
@@ -140,6 +142,7 @@ def _write_archive(
     archive: EpubContainer,
     *,
     indent: bool,
+    compact: bool,
     cover_page: bool,
     heading_style: HeadingStyle,
 ) -> None:
@@ -173,7 +176,7 @@ def _write_archive(
     spine = _element(package, 'spine', toc='ncx')
     guide = _element(package, 'guide')
 
-    archive.write('style.css', stylesheet(indent, _heading_css(heading_style)).encode('utf-8'))
+    archive.write('style.css', stylesheet(indent, _heading_css(heading_style), compact=compact).encode('utf-8'))
     _element(manifest, 'item', id='style', href='style.css', **{'media-type': 'text/css'})
 
     if book.cover is not None:
@@ -182,7 +185,9 @@ def _write_archive(
         _element(manifest, 'item', id='cover', href=name, **{'media-type': media_type})
         _element(metadata, 'meta', name='cover', content='cover')
         if cover_page:
-            archive.write('cover.xhtml', _cover_page(labels.cover, book.language, name, width, height))
+            archive.write_xml(
+                'cover.xhtml', _cover_page(labels.cover, book.language, name, width, height, compact=compact)
+            )
             _element(manifest, 'item', id='cover-page', href='cover.xhtml', **{'media-type': 'application/xhtml+xml'})
             _element(spine, 'itemref', idref='cover-page', linear='no')
             _element(guide, 'reference', type='cover', title=labels.cover, href='cover.xhtml')
@@ -203,14 +208,14 @@ def _write_archive(
     width = len(str(len(book.chapters)))
 
     def write_page(page_id: str, name: str, title: tuple[str, ...], paragraphs: list[str], heading: str) -> None:
-        archive.write(name, _page(title, heading, paragraphs, book.language, heading_style=heading_style))
+        archive.write_xml(name, _page(title, heading, paragraphs, book.language, heading_style=heading_style))
         _element(manifest, 'item', id=page_id, href=name, **{'media-type': 'application/xhtml+xml'})
         _element(spine, 'itemref', idref=page_id)
 
     write_page('title-page', 'titlepage.xhtml', (book.name,), book.blurb, 'h1')
     _element(guide, 'reference', type='title-page', title=labels.title_page, href='titlepage.xhtml')
     for order, chapter in enumerate(book.chapters, 1):
-        page_id = f'chapter-{order:0{width}d}'
+        page_id = chapter_id(order, width, compact=compact)
         name = f'{page_id}.xhtml'
         write_page(page_id, name, chapter.title, chapter.paragraphs, 'h2')
         if order == 1:
@@ -228,10 +233,11 @@ def write_epub(
     output: ByteWriter,
     *,
     indent: bool = False,
+    compact: bool = False,
     cover_page: bool = True,
     heading_style: HeadingStyle = HeadingStyle.DEFAULT,
 ) -> None:
     """Build EPUB in memory and write it without closing or flushing output."""
-    archive = EpubContainer(output, compression=Compression.STANDARD)
-    _write_archive(book, archive, indent=indent, cover_page=cover_page, heading_style=heading_style)
+    archive = EpubContainer(output, compression=Compression.STANDARD, compact=compact)
+    _write_archive(book, archive, indent=indent, compact=compact, cover_page=cover_page, heading_style=heading_style)
     archive.finish()

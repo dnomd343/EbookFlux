@@ -6,6 +6,11 @@ from ._images import image_info
 from .models import Book
 
 
+def chapter_id(index: int, width: int, *, compact: bool) -> str:
+    """Name chapter resources consistently across manifests and navigation."""
+    return f'c{index}' if compact else f'chapter-{index:0{width}d}'
+
+
 def validate_text(value: str, field: str, *, allow_blank: bool = False) -> None:
     if not allow_blank and not value.strip():
         raise ValueError(f'{field} must not be blank')

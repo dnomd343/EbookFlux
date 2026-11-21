@@ -19,7 +19,8 @@ class Compression(IntEnum):
 class EpubContainer:
     """Write EPUB resources without taking ownership of the output stream."""
 
-    def __init__(self, output: ByteWriter, *, compression: Compression) -> None:
+    def __init__(self, output: ByteWriter, *, compression: Compression, compact: bool = False) -> None:
+        self._compact = compact
         self._archive = ZipWriter(output, compression=Compression(compression).value)
         self._archive.write('mimetype', b'application/epub+zip', compress=False)
         namespace = 'urn:oasis:names:tc:opendocument:xmlns:container'
@@ -38,9 +39,10 @@ class EpubContainer:
 
     def write_xml(self, name: str, root: ET._Element) -> None:
         """Serialize UTF-8 XML using the container's compression level."""
-        data = ET.tostring(root, encoding='utf-8', xml_declaration=True, pretty_print=True)
+        data = ET.tostring(root, encoding='utf-8', xml_declaration=True, pretty_print=not self._compact)
         declaration, document = data.split(b'\n', 1)
-        self.write(name, declaration.replace(b"'", b'"') + b'\n' + document)
+        separator = b'' if self._compact else b'\n'
+        self.write(name, declaration.replace(b"'", b'"') + separator + document)
 
     def finish(self) -> None:
         """Complete the archive once; callers ensure publication completeness."""

@@ -33,6 +33,8 @@ with open('book.txt', 'wb') as output:
 
 `Book` also accepts `producers`, `publisher`, `links`, and a JPEG `cover` as a `pathlib.Path`. Chapter titles are tuples of plain-text strings; paragraphs are plain text, with embedded line breaks preserved.
 
+`write_epub()` and `write_epub3()` accept `compact=True` to disable XML formatting indentation, the newline after the XML declaration, and the trailing newline, and to minify embedded and external CSS. Chapter IDs and filenames use `c1`, `c2`, … and `c1.xhtml`, `c2.xhtml`, … without zero padding. Text whitespace is preserved; the default is `compact=False`.
+
 All exporters write to binary streams and return `None`. Open files with `wb`; the caller is responsible for closing them.
 
 ## License

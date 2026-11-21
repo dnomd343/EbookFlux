@@ -5,10 +5,10 @@ from datetime import UTC, datetime
 from lxml import etree as ET
 
 from ._container import Compression, EpubContainer
-from ._epub import read_cover, validate_metadata, validate_text
+from ._epub import chapter_id, read_cover, validate_metadata, validate_text
 from ._labels import Labels
 from ._output import ByteWriter
-from ._styles import COVER_CSS, stylesheet
+from ._styles import COVER_CSS, compact_css, stylesheet
 from .models import Book
 
 XHTML = 'http://www.w3.org/1999/xhtml'
@@ -49,12 +49,6 @@ def _element(parent: ET._Element, tag: str, text: str | None = None, **attribute
     return element
 
 
-def _xml(root: ET._Element) -> bytes:
-    data = ET.tostring(root, encoding='utf-8', xml_declaration=True, pretty_print=True)
-    declaration, document = data.split(b'\n', 1)
-    return declaration.replace(b"'", b'"') + b'\n' + document
-
-
 def _document(
     title: str, language: str, *, style: str | None = None, stylesheet: bool = True
 ) -> tuple[ET._Element, ET._Element]:
@@ -70,7 +64,7 @@ def _document(
     return root, _element(root, 'body')
 
 
-def _page(title: str, paragraphs: list[str], language: str, *, title_page: bool) -> bytes:
+def _page(title: str, paragraphs: list[str], language: str, *, title_page: bool) -> ET._Element:
     root, body = _document(title, language)
     body.set(f'{{{EPUB}}}type', 'frontmatter titlepage' if title_page else 'bodymatter chapter')
     _element(body, 'h1' if title_page else 'h2', title)
@@ -79,11 +73,11 @@ def _page(title: str, paragraphs: list[str], language: str, *, title_page: bool)
         paragraph = _element(body, 'p', lines[0])
         for line in lines[1:]:
             _element(paragraph, 'br').tail = line
-    return _xml(root)
+    return root
 
 
-def _cover_page(title: str, language: str, name: str, width: int, height: int) -> bytes:
-    root, body = _document(title, language, style=COVER_CSS)
+def _cover_page(title: str, language: str, name: str, width: int, height: int, *, compact: bool = False) -> ET._Element:
+    root, body = _document(title, language, style=compact_css(COVER_CSS, compact=compact))
     body.set(f'{{{EPUB}}}type', 'cover')
     svg = ET.SubElement(
         body,
@@ -96,26 +90,28 @@ def _cover_page(title: str, language: str, name: str, width: int, height: int) -
         nsmap={None: SVG, 'xlink': XLINK},
     )
     _element(svg, 'image', width=str(width), height=str(height), **{f'{{{XLINK}}}href': name})
-    return _xml(root)
+    return root
 
 
-def _navigation(book: Book, labels: Labels, width: int, *, cover_page: bool) -> bytes:
+def _navigation(book: Book, labels: Labels, width: int, *, cover_page: bool, compact: bool) -> ET._Element:
     root, body = _document(labels.toc, book.language, stylesheet=False)
     toc = _element(body, 'nav', **{f'{{{EPUB}}}type': 'toc', 'role': 'doc-toc'})
     entries = _element(toc, 'ol')
     for index, chapter in enumerate(book.chapters, 1):
-        _element(_element(entries, 'li'), 'a', chapter.title[0], href=f'chapter-{index:0{width}d}.xhtml')
+        _element(
+            _element(entries, 'li'), 'a', chapter.title[0], href=f'{chapter_id(index, width, compact=compact)}.xhtml'
+        )
     landmarks = _element(body, 'nav', **{f'{{{EPUB}}}type': 'landmarks'}, hidden='')
     entries = _element(landmarks, 'ol')
     targets = [
         ('titlepage', labels.title_page, 'titlepage.xhtml'),
-        ('bodymatter', labels.text, f'chapter-{1:0{width}d}.xhtml'),
+        ('bodymatter', labels.text, f'{chapter_id(1, width, compact=compact)}.xhtml'),
     ]
     if book.cover is not None and cover_page:
         targets.insert(0, ('cover', labels.cover, 'cover.xhtml'))
     for kind, title, href in targets:
         _element(_element(entries, 'li'), 'a', title, href=href, **{f'{{{EPUB}}}type': kind})
-    return _xml(root)
+    return root
 
 
 def _write_archive(
@@ -123,6 +119,7 @@ def _write_archive(
     archive: EpubContainer,
     *,
     indent: bool,
+    compact: bool,
     cover_page: bool,
     modified: datetime | None,
 ) -> None:
@@ -157,15 +154,15 @@ def _write_archive(
     _element(manifest, 'item', id='style', href='style.css', **{'media-type': 'text/css'})
     spine = _element(package, 'spine')
 
-    def write_page(identifier: str, name: str, data: bytes, *, cover: bool = False) -> None:
-        archive.write(name, data)
+    def write_page(identifier: str, name: str, root: ET._Element, *, cover: bool = False) -> None:
+        archive.write_xml(name, root)
         attributes = {'properties': 'svg'} if cover else {}
         _element(manifest, 'item', id=identifier, href=name, **{'media-type': 'application/xhtml+xml'}, **attributes)
         reference = _element(spine, 'itemref', idref=identifier)
         if cover:
             reference.set('linear', 'no')
 
-    archive.write('style.css', stylesheet(indent).encode('utf-8'))
+    archive.write('style.css', stylesheet(indent, compact=compact).encode('utf-8'))
     if book.cover is not None:
         name, media_type, image_width, image_height, data = read_cover(book.cover)
         archive.write(name, data)
@@ -174,18 +171,18 @@ def _write_archive(
             write_page(
                 'cover-page',
                 'cover.xhtml',
-                _cover_page(labels.cover, book.language, name, image_width, image_height),
+                _cover_page(labels.cover, book.language, name, image_width, image_height, compact=compact),
                 cover=True,
             )
     write_page('title-page', 'titlepage.xhtml', _page(book.name, book.blurb, book.language, title_page=True))
     for index, chapter in enumerate(book.chapters, 1):
-        identifier = f'chapter-{index:0{width}d}'
+        identifier = chapter_id(index, width, compact=compact)
         write_page(
             identifier,
             f'{identifier}.xhtml',
             _page(chapter.title[0], chapter.paragraphs, book.language, title_page=False),
         )
-    archive.write('nav.xhtml', _navigation(book, labels, width, cover_page=cover_page))
+    archive.write_xml('nav.xhtml', _navigation(book, labels, width, cover_page=cover_page, compact=compact))
     archive.write_xml('content.opf', package)
 
 
@@ -194,10 +191,11 @@ def write_epub3(
     output: ByteWriter,
     *,
     indent: bool = False,
+    compact: bool = False,
     cover_page: bool = True,
     modified: datetime | None = None,
 ) -> None:
     """Build EPUB3 in memory and write it without closing or flushing output."""
-    archive = EpubContainer(output, compression=Compression.STANDARD)
-    _write_archive(book, archive, indent=indent, cover_page=cover_page, modified=modified)
+    archive = EpubContainer(output, compression=Compression.STANDARD, compact=compact)
+    _write_archive(book, archive, indent=indent, compact=compact, cover_page=cover_page, modified=modified)
     archive.finish()
