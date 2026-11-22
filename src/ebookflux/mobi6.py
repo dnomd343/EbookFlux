@@ -15,8 +15,22 @@ _RECORD_SIZE = 4096
 _NULL = 0xFFFFFFFF
 
 
-def _html(book: Book, *, indent: bool, cover_page: bool) -> tuple[bytes, list[IndexEntry]]:
+def _validate_book(book: Book) -> None:
     validate_metadata(book)
+    for index, chapter in enumerate(book.chapters):
+        field = f'chapters[{index}]'
+        if not isinstance(chapter.title, tuple) or not chapter.title:
+            raise ValueError(f'{field}.title must be a nonempty tuple of strings')
+        for line, text in enumerate(chapter.title):
+            validate_text(text, f'{field}.title[{line}]')
+        if not chapter.paragraphs:
+            raise ValueError(f'{field} needs at least one paragraph')
+        for number, text in enumerate(chapter.paragraphs):
+            validate_text(text, f'{field}.paragraphs[{number}]')
+
+
+def _html(book: Book, *, indent: bool, cover_page: bool) -> tuple[bytes, list[IndexEntry]]:
+    _validate_book(book)
     parts = [
         '<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8">',
         f'<title>{escape(book.name)}</title></head><body>',
@@ -37,19 +51,11 @@ def _html(book: Book, *, indent: bool, cover_page: bool) -> tuple[bytes, list[In
 
     for text in book.blurb:
         paragraph(text)
-    for index, chapter in enumerate(book.chapters):
-        field = f'chapters[{index}]'
-        if not isinstance(chapter.title, tuple) or not chapter.title:
-            raise ValueError(f'{field}.title must be a nonempty tuple of strings')
-        for line, text in enumerate(chapter.title):
-            validate_text(text, f'{field}.title[{line}]')
-        if not chapter.paragraphs:
-            raise ValueError(f'{field} needs at least one paragraph')
+    for chapter in book.chapters:
         append('<mbp:pagebreak/>')
         positions.append((' '.join(chapter.title), len(content)))
         append('<h2>' + '<br/>'.join(escape(t) for t in chapter.title) + '</h2>')
-        for number, text in enumerate(chapter.paragraphs):
-            validate_text(text, f'{field}.paragraphs[{number}]')
+        for text in chapter.paragraphs:
             paragraph(text)
     body_end = len(content)
     append('</body></html>')
@@ -139,7 +145,7 @@ def _record0(
 def _pdb(book: Book, records: list[bytes]) -> bytes:
     count = len(records)
     if count > 0xFFFF:
-        raise ValueError('MOBI6 exceeds the PalmDB limit of 65535 records')
+        raise ValueError('MOBI exceeds the PalmDB limit of 65535 records')
     header = bytearray(78)
     name = book.name.encode('ascii', 'replace').replace(b'\0', b'_')[:31]
     header[: len(name)] = name
@@ -149,7 +155,7 @@ def _pdb(book: Book, records: list[bytes]) -> bytes:
     entries = bytearray()
     for index, record in enumerate(records):
         if offset + len(record) > _NULL:
-            raise ValueError('MOBI6 exceeds the PalmDB 32-bit size limit')
+            raise ValueError('MOBI exceeds the PalmDB 32-bit size limit')
         entries.extend(pack('>II', offset, 2 * index))
         offset += len(record)
     return bytes(header) + bytes(entries) + b'\0\0' + b''.join(records)
@@ -190,6 +196,6 @@ def write_mobi6(
     )
     records.append(b'\xe9\x8e\r\n')
     if len(records) > 0xFFFF:
-        raise ValueError('MOBI6 exceeds the PalmDB limit of 65535 records')
+        raise ValueError('MOBI exceeds the PalmDB limit of 65535 records')
     records[0] = _record0(book, len(text), count, image, flis, fcis, compress=compress, index=index)
     write_all(output, _pdb(book, records))

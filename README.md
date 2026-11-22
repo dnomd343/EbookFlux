@@ -1,11 +1,11 @@
 # EbookFlux
 
-A Python library for organizing plain-text books and exporting them as EPUB 2, EPUB 3, KF7/MOBI6, and UTF-8 TXT.
+A Python library for organizing plain-text books and exporting them as EPUB 2, EPUB 3, KF7/MOBI6, KF8/AZW3, and UTF-8 TXT.
 
 ## Usage
 
 ```python
-from ebookflux import Book, Chapter, write_epub, write_epub3, write_mobi6, write_txt
+from ebookflux import Book, Chapter, write_epub, write_epub3, write_mobi6, write_mobi8, write_txt
 
 book = Book(
     name='My Book',
@@ -27,6 +27,9 @@ with open('book-3.epub', 'wb') as output:
 with open('book.mobi', 'wb') as output:
     write_mobi6(book, output, indent=True)
 
+with open('book.azw3', 'wb') as output:
+    write_mobi8(book, output, indent=True)
+
 with open('book.txt', 'wb') as output:
     write_txt(book, output, indent=True)
 ```
@@ -46,6 +49,8 @@ Pass `compression=EpubCompression.HIGH` or `EpubCompression.EXTREME` to either E
 | `EXTREME` | Zopfli, smallest result from 10, 20, 30, 100, 1000 and 3000 iterations |
 
 Zopfli uses unlimited block splitting; files are compressed in parallel with up to 8 worker threads. A bounded queue preserves file order; only the calling thread writes output. HIGH and EXTREME also apply their respective ZIP compression strategies to JPEG/PNG covers, preserving the original image bytes. STANDARD stores covers without ZIP compression.
+
+`write_mobi8()` writes standalone KF8 (MOBI version 8), with XHTML skeleton/chunk indexes, a flat chapter navigation index, and an FDST flow table. It shares PalmDOC compression with `write_mobi6()`; both accept `compress=False` and `cover_page=False`. Use `.azw3` for KF8 files. JPEG/PNG cover bytes are preserved. KF8 output contains no KF7 fallback or DRM.
 
 All exporters write to binary streams and return `None`. Open files with `wb`; the caller is responsible for closing them.
 

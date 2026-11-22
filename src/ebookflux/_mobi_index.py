@@ -1,4 +1,4 @@
-"""Flat KF7 chapter navigation: INDX/TAGX/IDXT, CNCX labels and record TBS."""
+"""Shared MOBI INDX/TAGX/IDXT and CNCX encoding, plus KF7 record TBS."""
 
 from bisect import bisect_right
 from dataclasses import dataclass
@@ -6,6 +6,9 @@ from struct import pack, pack_into
 
 _HEADER_SIZE = 192
 _RECORD_LIMIT = 0x10000 - 1024
+# INDX needs room for its header, IDXT and alignment as well as entry data.
+# Match calibre/kindlegen's larger reserve for index records (CNCX uses 1024).
+_INDEX_RECORD_LIMIT = 0x10000 - 1048
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,7 +53,7 @@ def _labels(entries: list[IndexEntry]) -> tuple[list[bytes], dict[str, int]]:
         title = entry.title.encode('utf-8')
         encoded = _vwi(len(title)) + title
         if len(encoded) > _RECORD_LIMIT:
-            raise ValueError('MOBI6 chapter title exceeds CNCX record capacity')
+            raise ValueError('MOBI chapter title exceeds CNCX record capacity')
         if len(buffer) + len(encoded) > _RECORD_LIMIT:
             records.append(_align(bytes(buffer)))
             buffer.clear()
@@ -66,6 +69,26 @@ def build_index(entries: list[IndexEntry]) -> list[bytes]:
     if not entries:
         raise ValueError('A MOBI6 index needs at least one chapter')
     labels, offsets = _labels(entries)
+    rows = []
+    for number, entry in enumerate(entries):
+        if entry.offset < 0 or entry.length <= 0:
+            raise ValueError('MOBI index chapters need nonnegative offsets and positive lengths')
+        values = (entry.offset, entry.length, offsets[entry.title], 0)
+        rows.append((_key(number), b'\x0f' + b''.join(_vwi(v) for v in values)))
+    tags = [(tag, 1, 1 << (tag - 1), 0) for tag in range(1, 5)]
+    return build_tagged_index(rows, tags, labels)
+
+
+def build_tagged_index(
+    rows: list[tuple[bytes, bytes]], tags: list[tuple[int, int, int, int]], labels: list[bytes]
+) -> list[bytes]:
+    """Serialize a root INDX and leaf INDX records, followed by CNCX records.
+
+    Keys include their length byte. The root stores each leaf's last key and
+    entry count; both root and leaf IDXT offsets are unsigned 16-bit values.
+    """
+    if any(len(label) > _RECORD_LIMIT for label in labels):
+        raise ValueError('MOBI CNCX record exceeds record capacity')
     data_records: list[bytes] = []
     geometry: list[tuple[bytes, int]] = []
     body = bytearray()
@@ -86,43 +109,48 @@ def build_index(entries: list[IndexEntry]) -> list[bytes]:
         body.clear()
         positions.clear()
 
-    for number, entry in enumerate(entries):
-        if entry.offset < 0 or entry.length <= 0:
-            raise ValueError('MOBI6 index chapters need nonnegative offsets and positive lengths')
-        key = _key(number)
-        # TAGX tags 1..4: byte offset, byte length, CNCX title offset, depth.
-        encoded = key + b'\x0f' + b''.join(_vwi(v) for v in (entry.offset, entry.length, offsets[entry.title], 0))
+    for key, values in rows:
+        if not key or key[0] != len(key) - 1:
+            raise ValueError('MOBI index key must have a one-byte length prefix')
+        encoded = key + values
+        if _HEADER_SIZE + len(_align(encoded)) + 8 > _INDEX_RECORD_LIMIT:
+            raise ValueError('MOBI index entry exceeds leaf INDX record capacity')
         body_size = len(body) + len(encoded)
         idxt_size = 4 + 2 * (len(positions) + 1)
         projected = _HEADER_SIZE + body_size + (-body_size % 4) + idxt_size + (-idxt_size % 4)
-        if projected > _RECORD_LIMIT and positions:
+        if projected > _INDEX_RECORD_LIMIT and positions:
             finish()
         positions.append(_HEADER_SIZE + len(body))
         body.extend(encoded)
         last_key = key
     finish()
 
-    # One control byte, with four one-value tags and a control-byte terminator.
-    tagx = b'TAGX' + pack('>II', 32, 1) + b''.join(bytes((tag, 1, 1 << (tag - 1), 0)) for tag in range(1, 5))
-    tagx += b'\0\0\0\1'
+    tagx = b'TAGX' + pack('>II', 16 + 4 * len(tags), 1)
+    tagx += b''.join(bytes(tag) for tag in tags) + b'\0\0\0\1'
     master = bytearray(_HEADER_SIZE)
     master[:4] = b'INDX'
     pack_into('>I', master, 4, _HEADER_SIZE)
     pack_into('>I', master, 16, 2)
-    pack_into('>IIII', master, 24, len(data_records), 65001, 0xFFFFFFFF, len(entries))
+    pack_into('>IIII', master, 24, len(data_records), 65001, 0xFFFFFFFF, len(rows))
     pack_into('>I', master, 52, len(labels))
     pack_into('>I', master, 180, _HEADER_SIZE)
     master.extend(tagx)
     master_positions = []
     for key, count in geometry:
+        # Check before packing 16-bit offsets so oversized roots fail cleanly.
+        geometry_size = len(master) + len(key) + 2
+        idxt_size = 4 + 2 * (len(master_positions) + 1)
+        projected = geometry_size + (-geometry_size % 4) + idxt_size + (-idxt_size % 4)
+        if projected > _INDEX_RECORD_LIMIT:
+            raise ValueError('MOBI index exceeds primary INDX record capacity')
         master_positions.append(len(master))
         master.extend(key + pack('>H', count))
     master = bytearray(_align(bytes(master)))
     pack_into('>I', master, 20, len(master))
     master.extend(b'IDXT' + b''.join(pack('>H', p) for p in master_positions))
     master = bytearray(_align(bytes(master)))
-    if len(master) > _RECORD_LIMIT:
-        raise ValueError('MOBI6 index exceeds primary INDX record capacity')
+    if len(master) > _INDEX_RECORD_LIMIT:
+        raise ValueError('MOBI index exceeds primary INDX record capacity')
     return [bytes(master), *data_records, *labels]
 
 
