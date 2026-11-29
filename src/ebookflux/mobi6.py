@@ -84,6 +84,7 @@ def _exth(book: Book) -> bytes:
     for link in book.links:
         add(112, link)  # Source; EXTH 118 is reserved for retail price.
     add(112, book.unique_id)
+    # Leave CDE type (EXTH 501) unset: PDOC can hide the Kindle library button.
     add(503, book.name)
     add(524, book.language)
     if book.cover is not None:

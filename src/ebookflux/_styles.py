@@ -93,7 +93,7 @@ FADE_LINE_CSS = """.chapter-rule {
 }
 """
 
-DIAMOND_LINE_CSS = """.chapter-rule {
+DIAMOND_RULE_CSS = """.chapter-rule {
   position: relative;
   height: 0.4em;
 }
@@ -110,7 +110,9 @@ DIAMOND_LINE_CSS = """.chapter-rule {
 .chapter-rule:after {
   right: 0;
 }
-.chapter-diamond {
+"""
+
+DIAMOND_LINE_CSS = DIAMOND_RULE_CSS + """.chapter-diamond {
   position: absolute;
   top: 50%;
   left: 50%;

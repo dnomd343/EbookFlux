@@ -1,4 +1,4 @@
-"""Shared MOBI INDX/TAGX/IDXT and CNCX encoding, plus KF7 record TBS."""
+"""Shared MOBI INDX/TAGX/IDXT, CNCX and flat KF7/KF8 record TBS encoding."""
 
 from bisect import bisect_right
 from dataclasses import dataclass
@@ -36,9 +36,9 @@ def _align(data: bytes) -> bytes:
     return data + bytes(-len(data) % 4)
 
 
-def _key(number: int) -> bytes:
-    value = f'{number:X}'
-    if len(value) % 2:
+def _key(number: int, *, width: int | None = None) -> bytes:
+    value = f'{number:X}' if width is None else f'{number:0{width}X}'
+    if width is None and len(value) % 2:
         value = '0' + value
     return bytes([len(value)]) + value.encode('ascii')
 
@@ -70,11 +70,12 @@ def build_index(entries: list[IndexEntry]) -> list[bytes]:
         raise ValueError('A MOBI6 index needs at least one chapter')
     labels, offsets = _labels(entries)
     rows = []
+    key_width = max(2, len(f'{len(entries) - 1:X}'))
     for number, entry in enumerate(entries):
         if entry.offset < 0 or entry.length <= 0:
             raise ValueError('MOBI index chapters need nonnegative offsets and positive lengths')
         values = (entry.offset, entry.length, offsets[entry.title], 0)
-        rows.append((_key(number), b'\x0f' + b''.join(_vwi(v) for v in values)))
+        rows.append((_key(number, width=key_width), b'\x0f' + b''.join(_vwi(v) for v in values)))
     tags = [(tag, 1, 1 << (tag - 1), 0) for tag in range(1, 5)]
     return build_tagged_index(rows, tags, labels)
 
@@ -112,6 +113,8 @@ def build_tagged_index(
     for key, values in rows:
         if not key or key[0] != len(key) - 1:
             raise ValueError('MOBI index key must have a one-byte length prefix')
+        if last_key and key[1:] <= last_key[1:]:
+            raise ValueError('MOBI index keys must be strictly sorted')
         encoded = key + values
         if _HEADER_SIZE + len(_align(encoded)) + 8 > _INDEX_RECORD_LIMIT:
             raise ValueError('MOBI index entry exceeds leaf INDX record capacity')
@@ -154,31 +157,34 @@ def build_tagged_index(
     return [bytes(master), *data_records, *labels]
 
 
-def trailing_index(entries: list[IndexEntry], text_length: int, record_size: int = 4096) -> list[bytes]:
+def trailing_index(
+    entries: list[IndexEntry], text_length: int, record_size: int = 4096, *, tbs_type: int = 0
+) -> list[bytes]:
     """Encode flat-book TBS, including its backwards-readable length suffix.
 
     The suffix and TBS are appended after compression and excluded from the
     declared uncompressed text length. A reader strips them before decoding.
+    KF7 uses tbs_type=0; KF8 uses 8 and omits redundant single-entry counts.
     """
     starts = [entry.offset for entry in entries]
     ends = [entry.offset + entry.length for entry in entries]
     result = []
     for offset in range(0, text_length, record_size):
-        stop = offset + record_size
+        stop = min(offset + record_size, text_length)
         first = bisect_right(ends, offset)
         last = bisect_right(starts, stop - 1)
         count = last - first
         payload = b''
         if count:
             if count > 255:
-                raise ValueError('Too many MOBI6 chapters in one text record')
-            if count > 1 or (starts[first] >= offset and ends[first] <= stop):
+                raise ValueError('Too many MOBI chapters in one text record')
+            if count > 1 or (tbs_type == 0 and starts[first] >= offset and ends[first] <= stop):
                 flags = 6  # First intersecting chapter, with explicit chapter count.
             elif starts[first] < offset and ends[first] > stop:
                 flags = 3  # A single chapter spans the entire record.
             else:
                 flags = 2  # A single chapter starts or ends in the record.
-            payload = _vwi((first << 3) | flags) + _vwi(0)
+            payload = _vwi((first << 3) | flags) + _vwi(tbs_type)
             if flags & 4:
                 payload += bytes([count])
             if flags & 1:

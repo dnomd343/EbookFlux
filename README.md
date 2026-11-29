@@ -52,6 +52,16 @@ Zopfli uses unlimited block splitting; files are compressed in parallel with up 
 
 `write_mobi8()` writes standalone KF8 (MOBI version 8), with XHTML skeleton/chunk indexes, a flat chapter navigation index, and an FDST flow table. It shares PalmDOC compression with `write_mobi6()`; both accept `compress=False` and `cover_page=False`. Use `.azw3` for KF8 files. JPEG/PNG cover bytes are preserved. KF8 output contains no KF7 fallback or DRM.
 
+MOBI8 supports all four heading styles: `DEFAULT` (left-aligned chapter titles), `CENTER`, `FADE_LINE`, and `DIAMOND_LINE`. Omitting `heading_style` selects `CENTER`; the book title stays centered in all styles.
+
+MOBI8 `HeadingStyle.FADE_LINE` and `HeadingStyle.DIAMOND_LINE` generate their PNG ornaments locally in memory during export. No prebuilt PNG files, temporary files, or external image dependencies are needed. Diamond headings keep the pale CSS side rules and use an image only for the central diamond. Each image is embedded once and shared by all chapters. Decorated chapter titles must contain two strings: the chapter number and subtitle.
+
+```python
+from ebookflux import HeadingStyle
+
+write_mobi8(book, output, heading_style=HeadingStyle.DIAMOND_LINE)
+```
+
 All exporters write to binary streams and return `None`. Open files with `wb`; the caller is responsible for closing them.
 
 ## License
