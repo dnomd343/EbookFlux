@@ -2,13 +2,14 @@
 
 from datetime import UTC, datetime
 
-from lxml import etree as ET
+import lxml.etree as ET
 
 from ._container import EpubContainer
-from ._epub import EpubCompression, chapter_id, read_cover, validate_metadata, validate_text
+from ._epub import EpubCompression, chapter_id, read_cover
 from ._labels import Labels
 from ._output import ByteWriter
 from ._styles import COVER_CSS, compact_css, stylesheet
+from .epub import HeadingStyle, _heading_css, _validate
 from .models import Book
 
 XHTML = 'http://www.w3.org/1999/xhtml'
@@ -18,19 +19,6 @@ DC = 'http://purl.org/dc/elements/1.1/'
 SVG = 'http://www.w3.org/2000/svg'
 XLINK = 'http://www.w3.org/1999/xlink'
 XML = 'http://www.w3.org/XML/1998/namespace'
-
-
-def _validate(book: Book) -> None:
-    validate_metadata(book)
-    for index, chapter in enumerate(book.chapters):
-        field = f'chapters[{index}]'
-        if not isinstance(chapter.title, tuple) or len(chapter.title) != 1:
-            raise ValueError(f'{field}.title must be a tuple of one string')
-        validate_text(chapter.title[0], f'{field}.title[0]')
-        if not chapter.paragraphs:
-            raise ValueError(f'{field} needs at least one paragraph')
-        for paragraph_index, paragraph in enumerate(chapter.paragraphs):
-            validate_text(paragraph, f'{field}.paragraphs[{paragraph_index}]')
 
 
 def _modified(value: datetime | None) -> str:
@@ -64,10 +52,21 @@ def _document(
     return root, _element(root, 'body')
 
 
-def _page(title: str, paragraphs: list[str], language: str, *, title_page: bool) -> ET._Element:
-    root, body = _document(title, language)
+def _page(
+    title: tuple[str, ...], paragraphs: list[str], language: str, *, title_page: bool, heading_style: HeadingStyle
+) -> ET._Element:
+    root, body = _document(' '.join(title), language)
     body.set(f'{{{EPUB}}}type', 'frontmatter titlepage' if title_page else 'bodymatter chapter')
-    _element(body, 'h1' if title_page else 'h2', title)
+    heading = _element(body, 'h1' if title_page else 'h2')
+    if not title_page and heading_style in (HeadingStyle.FADE_LINE, HeadingStyle.DIAMOND_LINE):
+        heading.set('class', 'chapter-heading')
+        _element(heading, 'span', title[0], **{'class': 'chapter-number'}).tail = ' '
+        rule = _element(heading, 'span', '', **{'class': 'chapter-rule'})
+        if heading_style == HeadingStyle.DIAMOND_LINE:
+            _element(rule, 'span', '', **{'class': 'chapter-diamond'})
+        _element(heading, 'span', title[1], **{'class': 'chapter-title'})
+    else:
+        heading.text = title[0]
     for text in paragraphs:
         lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
         paragraph = _element(body, 'p', lines[0])
@@ -99,7 +98,10 @@ def _navigation(book: Book, labels: Labels, width: int, *, cover_page: bool, com
     entries = _element(toc, 'ol')
     for index, chapter in enumerate(book.chapters, 1):
         _element(
-            _element(entries, 'li'), 'a', chapter.title[0], href=f'{chapter_id(index, width, compact=compact)}.xhtml'
+            _element(entries, 'li'),
+            'a',
+            ' '.join(chapter.title),
+            href=f'{chapter_id(index, width, compact=compact)}.xhtml',
         )
     landmarks = _element(body, 'nav', **{f'{{{EPUB}}}type': 'landmarks'}, hidden='')
     entries = _element(landmarks, 'ol')
@@ -123,8 +125,10 @@ def _write_archive(
     compact: bool,
     cover_page: bool,
     modified: datetime | None,
+    heading_style: HeadingStyle,
 ) -> None:
-    _validate(book)
+    heading_style = HeadingStyle(heading_style)
+    _validate(book, heading_style)
     timestamp = _modified(modified)
     labels = Labels.for_language(book.language)
     width = len(str(len(book.chapters)))
@@ -163,7 +167,7 @@ def _write_archive(
         if cover:
             reference.set('linear', 'no')
 
-    archive.write('style.css', stylesheet(indent, compact=compact).encode('utf-8'))
+    archive.write('style.css', stylesheet(indent, _heading_css(heading_style), compact=compact).encode('utf-8'))
     if book.cover is not None:
         name, media_type, image_width, image_height, data = read_cover(book.cover)
         archive.write(name, data, compress=compression != EpubCompression.STANDARD)
@@ -175,13 +179,17 @@ def _write_archive(
                 _cover_page(labels.cover, book.language, name, image_width, image_height, compact=compact),
                 cover=True,
             )
-    write_page('title-page', 'titlepage.xhtml', _page(book.name, book.blurb, book.language, title_page=True))
+    write_page(
+        'title-page',
+        'titlepage.xhtml',
+        _page((book.name,), book.blurb, book.language, title_page=True, heading_style=heading_style),
+    )
     for index, chapter in enumerate(book.chapters, 1):
         identifier = chapter_id(index, width, compact=compact)
         write_page(
             identifier,
             f'{identifier}.xhtml',
-            _page(chapter.title[0], chapter.paragraphs, book.language, title_page=False),
+            _page(chapter.title, chapter.paragraphs, book.language, title_page=False, heading_style=heading_style),
         )
     archive.write_xml('nav.xhtml', _navigation(book, labels, width, cover_page=cover_page, compact=compact))
     archive.write_xml('content.opf', package)
@@ -196,6 +204,7 @@ def write_epub3(
     compact: bool = False,
     cover_page: bool = True,
     modified: datetime | None = None,
+    heading_style: HeadingStyle = HeadingStyle.DEFAULT,
 ) -> None:
     """Write EPUB3 records incrementally without closing or flushing output."""
     with EpubContainer(output, compression=compression, compact=compact) as archive:
@@ -207,4 +216,5 @@ def write_epub3(
             compact=compact,
             cover_page=cover_page,
             modified=modified,
+            heading_style=heading_style,
         )

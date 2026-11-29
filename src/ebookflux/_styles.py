@@ -112,7 +112,9 @@ DIAMOND_RULE_CSS = """.chapter-rule {
 }
 """
 
-DIAMOND_LINE_CSS = DIAMOND_RULE_CSS + """.chapter-diamond {
+DIAMOND_LINE_CSS = (
+    DIAMOND_RULE_CSS
+    + """.chapter-diamond {
   position: absolute;
   top: 50%;
   left: 50%;
@@ -124,6 +126,7 @@ DIAMOND_LINE_CSS = DIAMOND_RULE_CSS + """.chapter-diamond {
   transform: rotate(45deg);
 }
 """
+)
 
 
 def stylesheet(indent: bool, *append: str, compact: bool = False) -> str:

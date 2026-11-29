@@ -6,9 +6,11 @@ from locale import windows_locale
 from struct import pack, pack_into
 
 from ._epub import read_cover, validate_metadata, validate_text
+from ._heading_image import diamond_line_gif, fade_line_gif
 from ._mobi_index import IndexEntry, build_index, trailing_index
 from ._output import ByteWriter, write_all
 from ._palmdoc import py_compress_doc
+from .epub import HeadingStyle
 from .models import Book
 
 _RECORD_SIZE = 4096
@@ -29,15 +31,21 @@ def _validate_book(book: Book) -> None:
             validate_text(text, f'{field}.paragraphs[{number}]')
 
 
-def _html(book: Book, *, indent: bool, cover_page: bool) -> tuple[bytes, list[IndexEntry]]:
+def _html(
+    book: Book, *, indent: bool, cover_page: bool, heading_style: HeadingStyle = HeadingStyle.DEFAULT
+) -> tuple[bytes, list[IndexEntry]]:
     _validate_book(book)
+    heading_style = HeadingStyle(heading_style)
+    decorated = heading_style in (HeadingStyle.FADE_LINE, HeadingStyle.DIAMOND_LINE)
+    if decorated and any(len(chapter.title) != 2 for chapter in book.chapters):
+        raise ValueError('Decorated MOBI6 chapter titles must contain two strings')
     parts = [
         '<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8">',
         f'<title>{escape(book.name)}</title></head><body>',
     ]
     if cover_page and book.cover is not None:
         parts.append('<p align="center"><img recindex="00001"></p><mbp:pagebreak/>')
-    parts.append(f'<h1>{escape(book.name)}</h1>')
+    parts.append(f'<h1 align="center">{escape(book.name)}</h1>')
 
     content = bytearray(''.join(parts).encode('utf-8'))
     positions: list[tuple[str, int]] = []
@@ -54,7 +62,19 @@ def _html(book: Book, *, indent: bool, cover_page: bool) -> tuple[bytes, list[In
     for chapter in book.chapters:
         append('<mbp:pagebreak/>')
         positions.append((' '.join(chapter.title), len(content)))
-        append('<h2>' + '<br/>'.join(escape(t) for t in chapter.title) + '</h2>')
+        if decorated:
+            resource = 2 if book.cover is not None else 1
+            append(
+                '<h2 align="center"><font size="3">'
+                + escape(chapter.title[0])
+                + f'</font><br/><img recindex="{resource:05}" width="156" height="13" alt=""/>'
+                + '<br/><font size="5">'
+                + escape(chapter.title[1])
+                + '</font></h2>'
+            )
+        else:
+            align = ' align="center"' if heading_style == HeadingStyle.CENTER else ''
+            append(f'<h2{align}>' + '<br/>'.join(escape(t) for t in chapter.title) + '</h2>')
         for text in chapter.paragraphs:
             paragraph(text)
     body_end = len(content)
@@ -94,14 +114,12 @@ def _exth(book: Book) -> bytes:
     return b'EXTH' + pack('>II', 12 + len(data) + len(padding), len(records)) + data + padding
 
 
-def _record0(
-    book: Book, text_length: int, count: int, image: int, flis: int, fcis: int, *, compress: bool, index: int
-) -> bytes:
+def _record0(book: Book, text_length: int, count: int, image: int, flis: int, fcis: int, *, index: int) -> bytes:
     exth = _exth(book)
     title = book.name.encode('utf-8')
     # Offsets below are relative to the beginning of record 0, including PalmDOC.
     header = bytearray(248)
-    pack_into('>HHIHHHH', header, 0, 2 if compress else 1, 0, text_length, count, _RECORD_SIZE, 0, 0)
+    pack_into('>HHIHHHH', header, 0, 2, 0, text_length, count, _RECORD_SIZE, 0, 0)
     header[16:20] = b'MOBI'
     uid = int.from_bytes(sha256(book.unique_id.encode('utf-8')).digest()[:4], 'big')
     language = book.language.replace('-', '_').lower()
@@ -134,7 +152,7 @@ def _record0(
         224: _NULL,
         232: _NULL,
         236: _NULL,
-        240: 2,  # Text records carry uncompressed TBS indexing trailers.
+        240: 3,  # UTF-8 overlap and TBS trailers, appended after compression.
         244: index,
     }
     for offset, value in fields.items():
@@ -163,20 +181,38 @@ def _pdb(book: Book, records: list[bytes]) -> bytes:
 
 
 def write_mobi6(
-    book: Book, output: ByteWriter, *, indent: bool = False, cover_page: bool = True, compress: bool = True
+    book: Book,
+    output: ByteWriter,
+    *,
+    indent: bool = False,
+    cover_page: bool = True,
+    heading_style: HeadingStyle = HeadingStyle.DEFAULT,
 ) -> None:
     """Write KF7 with PalmDOC compression and flat chapter navigation, leaving output open.
 
-    Each 4096-byte UTF-8 HTML block is compressed independently by default.
-    Set compress=False for uncompressed text. JPEG/PNG cover bytes are preserved.
+    Each 4096-byte UTF-8 HTML block is compressed independently using PalmDOC LZ77.
+    JPEG/PNG cover bytes are preserved.
     Navigation follows Book.chapters; no HTML contents page, KF8, or DRM is added.
+    The book title is always centered. Default chapter headings omit alignment attributes,
+    leaving their alignment to the reader.
+    Explicit CENTER headings use align="center". Decorated styles require two title strings
+    and share one opaque grayscale GIF containing the complete divider across chapters.
     """
-    text, entries = _html(book, indent=indent, cover_page=cover_page)
+    heading_style = HeadingStyle(heading_style)
+    text, entries = _html(book, indent=indent, cover_page=cover_page, heading_style=heading_style)
     trailers = trailing_index(entries, len(text))
     records = [b'']
     for number, offset in enumerate(range(0, len(text), _RECORD_SIZE)):
         block = text[offset : offset + _RECORD_SIZE]
-        records.append((py_compress_doc(block) if compress else block) + trailers[number])
+        stop = offset + len(block)
+        end = stop
+        while end < len(text) and text[end] & 0xC0 == 0x80:
+            end += 1
+        # Match KF8: finish a split character without changing text offsets.
+        # Overlap bytes and their length marker remain outside compression.
+        overlap = text[stop:end]
+        encoded = py_compress_doc(block)
+        records.append(encoded + overlap + bytes([len(overlap)]) + trailers[number])
     count = len(records) - 1
     if count > 0xFFFF - 4:
         raise ValueError('MOBI6 exceeds the PalmDB record limit')
@@ -186,6 +222,10 @@ def write_mobi6(
     if book.cover is not None:
         image = len(records)
         records.append(read_cover(book.cover)[4])
+    if heading_style in (HeadingStyle.FADE_LINE, HeadingStyle.DIAMOND_LINE):
+        if image == _NULL:
+            image = len(records)
+        records.append(diamond_line_gif() if heading_style == HeadingStyle.DIAMOND_LINE else fade_line_gif())
     flis = len(records)
     records.append(pack('>4s8I', b'FLIS', 8, 0x410000, 0, _NULL, 0x10003, 3, 1, _NULL))
     fcis = len(records)
@@ -198,5 +238,5 @@ def write_mobi6(
     records.append(b'\xe9\x8e\r\n')
     if len(records) > 0xFFFF:
         raise ValueError('MOBI exceeds the PalmDB limit of 65535 records')
-    records[0] = _record0(book, len(text), count, image, flis, fcis, compress=compress, index=index)
+    records[0] = _record0(book, len(text), count, image, flis, fcis, index=index)
     write_all(output, _pdb(book, records))

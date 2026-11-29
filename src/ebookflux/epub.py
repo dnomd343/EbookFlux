@@ -3,7 +3,7 @@
 from enum import StrEnum
 from importlib.metadata import version
 
-from lxml import etree as ET
+import lxml.etree as ET
 
 from ._container import EpubContainer
 from ._epub import EpubCompression, chapter_id, read_cover, validate_metadata, validate_text

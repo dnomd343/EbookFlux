@@ -64,13 +64,12 @@ def write_mobi8(
     *,
     indent: bool = False,
     cover_page: bool = True,
-    compress: bool = True,
-    heading_style: HeadingStyle = HeadingStyle.CENTER,
+    heading_style: HeadingStyle = HeadingStyle.DEFAULT,
 ) -> None:
     """Write standalone KF8 with flat navigation, preserving JPEG/PNG cover bytes.
 
-    Shares PalmDOC compression with write_mobi6. Use .azw3 for the filename.
-    Headings default to centered. Decorated styles use two title strings for
+    Uses PalmDOC LZ77 compression, as does write_mobi6. Use .azw3 for the filename.
+    Headings default to DEFAULT. Decorated styles use two title strings for
     the chapter number and subtitle, sharing the EPUB 2 heading CSS.
     The central diamond or gradient PNG is generated in memory and embedded
     once for all chapters. Diamond headings retain their CSS side rules.
@@ -194,7 +193,7 @@ def write_mobi8(
         # The overlap completes the last UTF-8 character for readers that
         # decode individual records. It is not part of the declared text.
         overlap = bytes(text[stop:end])
-        encoded = py_compress_doc(block) if compress else block
+        encoded = py_compress_doc(block)
         records.append(encoded + overlap + bytes([len(overlap)]) + trailers[offset // _RECORD_SIZE])
     count = len(records) - 1
     if count > 0xFFFF - 4:
@@ -244,7 +243,7 @@ def write_mobi8(
         raise ValueError('MOBI8 exceeds the PalmDB limit of 65535 records')
     # KF8 extends the shared PalmDOC/MOBI metadata layout by 32 bytes.
     # Relocate the full title with EXTH, then replace the KF8-specific fields.
-    header = bytearray(_record0(book, len(text), count, image, flis, fcis, compress=compress, index=ncx_index))
+    header = bytearray(_record0(book, len(text), count, image, flis, fcis, index=ncx_index))
     title_offset = int.from_bytes(header[84:88], 'big') + 32
     header[248:248] = bytes(32)
     for offset, value in {

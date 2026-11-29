@@ -2,7 +2,7 @@
 
 from types import TracebackType
 
-from lxml import etree as ET
+import lxml.etree as ET
 
 from ._compression import CompressionPreset
 from ._epub import EpubCompression

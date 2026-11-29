@@ -1,11 +1,11 @@
 # EbookFlux
 
-A Python library for organizing plain-text books and exporting them as EPUB 2, EPUB 3, KF7/MOBI6, KF8/AZW3, and UTF-8 TXT.
+Export plain-text books as EPUB 2, EPUB 3, MOBI, AZW3, or UTF-8 TXT. Requires Python 3.12 or later.
 
 ## Usage
 
 ```python
-from ebookflux import Book, Chapter, write_epub, write_epub3, write_mobi6, write_mobi8, write_txt
+from ebookflux import Book, Chapter, write_epub
 
 book = Book(
     name='My Book',
@@ -20,49 +20,53 @@ book = Book(
 
 with open('book.epub', 'wb') as output:
     write_epub(book, output, indent=True)
-
-with open('book-3.epub', 'wb') as output:
-    write_epub3(book, output, indent=True)
-
-with open('book.mobi', 'wb') as output:
-    write_mobi6(book, output, indent=True)
-
-with open('book.azw3', 'wb') as output:
-    write_mobi8(book, output, indent=True)
-
-with open('book.txt', 'wb') as output:
-    write_txt(book, output, indent=True)
 ```
 
-`Book` also accepts `producers`, `publisher`, `links`, and a JPEG `cover` as a `pathlib.Path`. Chapter titles are tuples of plain-text strings; paragraphs are plain text, with embedded line breaks preserved.
+Each paragraph is plain text; embedded line breaks are preserved. Supply a unique book identifier in `unique_id`. Optional metadata includes `blurb`, `producers`, `publisher`, `links`, and a JPEG/PNG `cover` supplied as a `pathlib.Path`.
 
-`write_epub()` and `write_epub3()` accept `compact=True` to disable XML formatting indentation, the newline after the XML declaration, and the trailing newline, and to minify embedded and external CSS. Chapter IDs and filenames use `c1`, `c2`, … and `c1.xhtml`, `c2.xhtml`, … without zero padding. Text whitespace is preserved; the default is `compact=False`.
+Choose an exporter from `ebookflux`:
 
-EPUB output is written incrementally to a binary stream requiring only `write(bytes) -> int`; seeking is not required. The stream is left open and is not flushed. An error can leave partial output. ZIP records contain no comments, extra fields, permissions, encryption, or data descriptors; ZIP64 is not supported.
+| Format | Function | Extension |
+| --- | --- | --- |
+| EPUB 2 | `write_epub` | `.epub` |
+| EPUB 3 | `write_epub3` | `.epub` |
+| MOBI / KF7 | `write_mobi6` | `.mobi` |
+| AZW3 / KF8 | `write_mobi8` | `.azw3` |
+| Plain text | `write_txt` | `.txt` |
 
-Pass `compression=EpubCompression.HIGH` or `EpubCompression.EXTREME` to either EPUB exporter (import `EpubCompression` from `ebookflux`):
+All exporters accept a binary output stream, return `None`, and leave the stream open. Use `io.BytesIO` to obtain bytes instead of writing a file.
 
-| Preset | Compression |
+## Options
+
+- All formats: `indent=True` enables paragraph indentation.
+- EPUB and MOBI/AZW3: `cover_page=False` hides the cover page while retaining the cover image.
+- EPUB: `compact=True` reduces formatting whitespace. Choose `EpubCompression.STANDARD` (default), `HIGH`, or `EXTREME` with `compression=`; higher settings take more time.
+- TXT: `compact=True` reduces paragraph spacing; `with_producers=False` and `with_publisher=False` hide those metadata fields.
+
+## Chapter headings
+
+EPUB 2, EPUB 3, MOBI, and AZW3 accept `heading_style`, defaulting to `HeadingStyle.DEFAULT`:
+
+| `HeadingStyle` | Appearance |
 | --- | --- |
-| `STANDARD` (default) | libdeflate level 6 |
-| `HIGH` | Zopfli, 30 iterations |
-| `EXTREME` | Zopfli, smallest result from 10, 20, 30, 100, 1000 and 3000 iterations |
+| `DEFAULT` | Plain headings; alignment follows the format's defaults |
+| `CENTER` | Centered headings |
+| `FADE_LINE` | Chapter number and subtitle separated by a fading line |
+| `DIAMOND_LINE` | Chapter number and subtitle separated by a diamond divider |
 
-Zopfli uses unlimited block splitting; files are compressed in parallel with up to 8 worker threads. A bounded queue preserves file order; only the calling thread writes output. HIGH and EXTREME also apply their respective ZIP compression strategies to JPEG/PNG covers, preserving the original image bytes. STANDARD stores covers without ZIP compression.
+With `DEFAULT`, EPUB and AZW3 use left-aligned chapter headings; MOBI leaves alignment to the reader. Select `CENTER` for centered headings.
 
-`write_mobi8()` writes standalone KF8 (MOBI version 8), with XHTML skeleton/chunk indexes, a flat chapter navigation index, and an FDST flow table. It shares PalmDOC compression with `write_mobi6()`; both accept `compress=False` and `cover_page=False`. Use `.azw3` for KF8 files. JPEG/PNG cover bytes are preserved. KF8 output contains no KF7 fallback or DRM.
+The book title is centered in EPUB, MOBI, and AZW3, independently of the chapter heading style.
 
-MOBI8 supports all four heading styles: `DEFAULT` (left-aligned chapter titles), `CENTER`, `FADE_LINE`, and `DIAMOND_LINE`. Omitting `heading_style` selects `CENTER`; the book title stays centered in all styles.
-
-MOBI8 `HeadingStyle.FADE_LINE` and `HeadingStyle.DIAMOND_LINE` generate their PNG ornaments locally in memory during export. No prebuilt PNG files, temporary files, or external image dependencies are needed. Diamond headings keep the pale CSS side rules and use an image only for the central diamond. Each image is embedded once and shared by all chapters. Decorated chapter titles must contain two strings: the chapter number and subtitle.
+For either divider style, supply the chapter number and subtitle separately:
 
 ```python
-from ebookflux import HeadingStyle
+from ebookflux import HeadingStyle, write_mobi6
 
-write_mobi8(book, output, heading_style=HeadingStyle.DIAMOND_LINE)
+book.chapters[0].title = ('Chapter 1', 'A New Beginning')
+with open('book.mobi', 'wb') as output:
+    write_mobi6(book, output, heading_style=HeadingStyle.DIAMOND_LINE)
 ```
-
-All exporters write to binary streams and return `None`. Open files with `wb`; the caller is responsible for closing them.
 
 ## License
 
